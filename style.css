@@ -186,3 +186,6 @@ textarea { font: inherit; color: inherit; background: var(--card); width: 100%; 
 .dc.focus { outline: 2px solid var(--accent); outline-offset: -1px; border-radius: 3px; }
 .deconv-legend .deconv-key { font-family: ui-monospace, monospace; }
 .deconv-legend .deconv-diff { color: var(--accent); }
+.dc .dv { font: 700 11px/18px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--accent); white-space: nowrap; width: 0; overflow: visible; align-self: flex-start; }
+.dc.invar .dv { border-bottom: 3px solid var(--accent); width: 100%; }
+.dc.invar .dl.ref { text-decoration: underline 2px var(--accent); text-underline-offset: 3px; }

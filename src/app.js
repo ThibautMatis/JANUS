@@ -859,10 +859,21 @@ function openDeconvolution() {
   row.className = 'deconv-row';
   const letter = (b, cls) => el('span', { class: `dl ${cls}${'ACGT'.includes(b) ? ' b-' + b : ''}` }, b === ' ' ? '\u00a0' : b === '-' ? '–' : b);
   const link = (a, b) => el('span', { class: 'dk' }, a !== ' ' && a === b && a !== '-' ? '┆' : '\u00a0');
+  // Étendue de chaque variant retenu sur la référence (bases supprimées ou remplacées, bases dupliquées,
+  // ou les deux bases qui encadrent une insertion), avec son nom au début.
+  const inRange = state.merged.filter(v => v.reads.some(x => x.result === r) || v.supportedBy.some(x => x.name === r.name));
+  const spanOf = new Map();
+  for (const v of inRange) { const { from, to } = alteredSpan(v); for (let g = from; g <= to; g++) if (!spanOf.has(g)) spanOf.set(g, { v, first: g === from }); }
+  let prevIn = null;
   cols.forEach((c, i) => {
     const diff = (c.a1 !== c.ref && c.a1 !== ' ') || (c.a2 !== c.ref && c.a2 !== ' ');
     const tick = c.g !== null && c.g % 10 === 0 ? pos(c.g) : '';
-    const col = el('div', { class: 'dc' + (diff ? ' diff' : ''), 'data-g': c.g ?? '' },
+    // Colonne d'insertion (sans position) entre deux bases d'un même variant : dans son étendue aussi.
+    const sp = c.g !== null ? spanOf.get(c.g) : prevIn;
+    if (c.g !== null) prevIn = sp && spanOf.get(c.g + 1)?.v === sp.v ? { v: sp.v, first: false } : null;
+    const name = sp?.first ? (sp.v.names.c ? sp.v.names.c.split(':')[1] : sp.v.names.g.split(':')[1]) : '';
+    const col = el('div', { class: 'dc' + (diff ? ' diff' : '') + (sp ? ' invar' : ''), 'data-g': c.g ?? '' },
+      el('span', { class: 'dv' }, name || '\u00a0'),
       el('span', { class: 'dt' }, tick || '\u00a0'),
       letter(c.a1, c.a1 !== c.ref && c.a1 !== ' ' ? 'alt' : ''),
       link(c.a1, c.ref),
@@ -872,7 +883,7 @@ function openDeconvolution() {
     col.title = c.g !== null ? `${pos(c.g)} · allèle 1 ${c.a1} · référence ${c.ref} · allèle 2 ${c.a2}` : `base insérée · allèle 1 ${c.a1} · allèle 2 ${c.a2}`;
     row.append(col);
   });
-  const labels = el('div', { class: 'deconv-labels' }, el('span', {}, '\u00a0'), el('span', {}, 'Allèle 1'), el('span', {}, '\u00a0'), el('span', {}, 'Référence'), el('span', {}, '\u00a0'), el('span', {}, 'Allèle 2'));
+  const labels = el('div', { class: 'deconv-labels' }, el('span', {}, 'Variant'), el('span', {}, '\u00a0'), el('span', {}, 'Allèle 1'), el('span', {}, '\u00a0'), el('span', {}, 'Référence'), el('span', {}, '\u00a0'), el('span', {}, 'Allèle 2'));
   body.replaceChildren(labels, el('div', { class: 'deconv-scroll' }, row));
   $('deconvInfo').textContent = `${r.name} (${r.strand === '+' ? 'Forward' : 'Reverse'}) · ${pos(cols.find(c => c.g)?.g)} → ${pos([...cols].reverse().find(c => c.g)?.g)} · allèles séparés par JANUS sur cette lecture.`;
   const scrollTo = g => {
@@ -883,7 +894,6 @@ function openDeconvolution() {
     const sc = row.parentElement;
     sc.scrollLeft = target.offsetLeft - sc.clientWidth / 2;
   };
-  const inRange = state.merged.filter(v => v.reads.some(x => x.result === r) || v.supportedBy.some(x => x.name === r.name));
   $('deconvVariants').replaceChildren(...(inRange.length ? [el('span', { class: 'note' }, 'Variants retenus : ')] : []),
     ...inRange.map(v => { const b = el('button', { type: 'button', class: 'ghost' }, v.names.c ? v.names.c.split(':')[1] : v.names.g.split(':')[1]); b.addEventListener('click', () => scrollTo(v.pos + 1)); return b; }));
   const dlg = $('deconvDialog');
