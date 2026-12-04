@@ -4,6 +4,7 @@ import { parseABIF } from './abif.js';
 import { analyzeRead, mergeCalls, modelSupport } from './decompose.js';
 import { fetchGenBank, loadGene, referenceFromRecord, referenceFromFasta, referenceFromGenBank, preferredTranscript, listTranscripts } from './reference.js';
 import { complement } from './sequence.js';
+import { alignStrings } from './align.js';
 import { TraceView, snapshot } from './trace-view.js';
 import { CLASSES, classOf, conclusion, geneOf } from './report.js';
 import { NAME, releaseLabel } from './version.js';
@@ -801,6 +802,98 @@ $('flipReverse').addEventListener('change', e => {
   const center = state.focus ? centerFor(r, state.focus.g) : toOrig(r, Math.round(view.start + view.count / 2));
   showTrace(state.results.indexOf(r), center);
 });
+// ---------------------------------------------------------------------------
+// Déconvolution : allèle 1, référence et allèle 2 alignés base par base (sens du gène), avec une barre
+// pointillée entre les bases identiques. Les allèles sont ceux que JANUS a séparés sur la lecture affichée.
+
+/** Alignement d'un allèle sur la référence : base en face de chaque position, bases insérées avant elle. */
+function alleleOnRef(allele, refSeg) {
+  const at = new Array(refSeg.length).fill(null), ins = new Map();
+  if (!allele.length) return { at, ins };
+  for (const o of alignStrings(allele, refSeg).ops) {
+    if (o.op === 'M') at[o.t] = allele[o.q];
+    else if (o.op === 'D') at[o.t] = '-';
+    else if (o.t > 0 && o.t < refSeg.length) { if (!ins.has(o.t)) ins.set(o.t, []); ins.get(o.t).push(allele[o.q]); }
+  }
+  // Trous décalés au plus 3′ dans les répétitions, comme la nomenclature HGVS (c.752dup : le G ajouté
+  // s'affiche au bout de la série de G, pas au début).
+  for (let a = 0; a < at.length; a++) {
+    if (at[a] !== '-') continue;
+    let b = a; while (b < at.length && at[b] === '-') b++;
+    while (b < at.length && at[b] === refSeg[b] && refSeg[a] === refSeg[b]) { at[a] = refSeg[a]; at[b] = '-'; a++; b++; }
+    a = b;
+  }
+  for (const t of [...ins.keys()].sort((x, y) => y - x)) {
+    let u = t, chars = ins.get(t);
+    ins.delete(t);
+    while (u < refSeg.length - 1 && at[u] === refSeg[u] && chars[0] === refSeg[u] && !ins.has(u + 1)) { chars = [...chars.slice(1), refSeg[u]]; u++; }
+    ins.set(u, chars);
+  }
+  return { at, ins };
+}
+
+function deconvolutionColumns(r) {
+  const cs = r.cols.filter(c => c.q !== null);
+  const ts = cs.filter(c => c.t !== null).map(c => c.t);
+  if (!ts.length) return null;
+  const t0 = Math.min(...ts), t1 = Math.max(...ts);
+  const g0 = r.winStart + t0 + 1, refSeg = state.ref.seq.slice(g0 - 1, r.winStart + t1 + 1);
+  const a1 = alleleOnRef(cs.map(c => c.a1).join(''), refSeg), a2 = alleleOnRef(cs.map(c => c.a2).join(''), refSeg);
+  const cols = [];
+  for (let j = 0; j < refSeg.length; j++) {
+    const i1 = a1.ins.get(j) || [], i2 = a2.ins.get(j) || [];
+    for (let k = 0; k < Math.max(i1.length, i2.length); k++) cols.push({ ref: '-', a1: i1[k] ?? '-', a2: i2[k] ?? '-', g: null });
+    cols.push({ ref: refSeg[j], a1: a1.at[j] ?? ' ', a2: a2.at[j] ?? ' ', g: g0 + j });
+  }
+  return cols;
+}
+
+function openDeconvolution() {
+  const r = view.result;
+  if (!r) return;
+  const cols = deconvolutionColumns(r);
+  if (!cols) return;
+  const m = state.ref.mapper, pos = g => (m ? `c.${m.c(g)}` : `g.${g}`);
+  const body = $('deconvBody');
+  const row = document.createElement('div');
+  row.className = 'deconv-row';
+  const letter = (b, cls) => el('span', { class: `dl ${cls}${'ACGT'.includes(b) ? ' b-' + b : ''}` }, b === ' ' ? '\u00a0' : b === '-' ? '–' : b);
+  const link = (a, b) => el('span', { class: 'dk' }, a !== ' ' && a === b && a !== '-' ? '┆' : '\u00a0');
+  cols.forEach((c, i) => {
+    const diff = (c.a1 !== c.ref && c.a1 !== ' ') || (c.a2 !== c.ref && c.a2 !== ' ');
+    const tick = c.g !== null && c.g % 10 === 0 ? pos(c.g) : '';
+    const col = el('div', { class: 'dc' + (diff ? ' diff' : ''), 'data-g': c.g ?? '' },
+      el('span', { class: 'dt' }, tick || '\u00a0'),
+      letter(c.a1, c.a1 !== c.ref && c.a1 !== ' ' ? 'alt' : ''),
+      link(c.a1, c.ref),
+      letter(c.ref, 'ref'),
+      link(c.a2, c.ref),
+      letter(c.a2, c.a2 !== c.ref && c.a2 !== ' ' ? 'alt' : ''));
+    col.title = c.g !== null ? `${pos(c.g)} · allèle 1 ${c.a1} · référence ${c.ref} · allèle 2 ${c.a2}` : `base insérée · allèle 1 ${c.a1} · allèle 2 ${c.a2}`;
+    row.append(col);
+  });
+  const labels = el('div', { class: 'deconv-labels' }, el('span', {}, '\u00a0'), el('span', {}, 'Allèle 1'), el('span', {}, '\u00a0'), el('span', {}, 'Référence'), el('span', {}, '\u00a0'), el('span', {}, 'Allèle 2'));
+  body.replaceChildren(labels, el('div', { class: 'deconv-scroll' }, row));
+  $('deconvInfo').textContent = `${r.name} (${r.strand === '+' ? 'Forward' : 'Reverse'}) · ${pos(cols.find(c => c.g)?.g)} → ${pos([...cols].reverse().find(c => c.g)?.g)} · allèles séparés par JANUS sur cette lecture.`;
+  const scrollTo = g => {
+    const target = row.querySelector(`.dc[data-g="${g}"]`);
+    if (!target) return;
+    row.querySelectorAll('.dc.focus').forEach(x => x.classList.remove('focus'));
+    target.classList.add('focus');
+    const sc = row.parentElement;
+    sc.scrollLeft = target.offsetLeft - sc.clientWidth / 2;
+  };
+  const inRange = state.merged.filter(v => v.reads.some(x => x.result === r) || v.supportedBy.some(x => x.name === r.name));
+  $('deconvVariants').replaceChildren(...(inRange.length ? [el('span', { class: 'note' }, 'Variants retenus : ')] : []),
+    ...inRange.map(v => { const b = el('button', { type: 'button', class: 'ghost' }, v.names.c ? v.names.c.split(':')[1] : v.names.g.split(':')[1]); b.addEventListener('click', () => scrollTo(v.pos + 1)); return b; }));
+  const dlg = $('deconvDialog');
+  if (!dlg.open) dlg.showModal();
+  const center = state.focus?.g ?? view.annotationMap.get(Math.round(view.start + view.count / 2))?.g;
+  requestAnimationFrame(() => scrollTo(center ?? inRange[0]?.pos + 1));
+}
+$('deconvOpen').addEventListener('click', openDeconvolution);
+$('deconvClose').addEventListener('click', () => $('deconvDialog').close());
+
 $('zoomIn').addEventListener('click', () => view.zoom(0.6));
 $('zoomOut').addEventListener('click', () => view.zoom(1.6));
 $('zoomAll').addEventListener('click', () => view.read && view.show(0, view.read.bases.length));
