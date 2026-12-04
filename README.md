@@ -27,3 +27,7 @@ Running locally: `python3 -m http.server`, then open http://localhost:8000.
 - Deconvolution method inspired by Tracy: Rausch T, Fritz MH-Y, Untergasser A, Benes V. *BMC Genomics*. 2020;21:230. doi:10.1186/s12864-020-6635-8
 - Classification: Richards S et al. *Genet Med*. 2015;17:405-424 (ACMG/AMP).
 - Nomenclature: den Dunnen JT et al. *Hum Mutat*. 2016;37:564-569 (HGVS).
+
+## Copyright
+
+© 2026 — All rights reserved. Author: Thibaut Matis. No licence is granted at this time: copying, modifying, distributing or reusing the code, in whole or in part, is prohibited without prior written permission (licence to be defined). See [COPYRIGHT](COPYRIGHT).

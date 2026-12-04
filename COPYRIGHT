@@ -1,0 +1,17 @@
+JANUS — Joint Allele aNalysis Using Sanger
+© 2026 — Tous droits réservés / All rights reserved.
+Auteur / Author : Thibaut Matis.
+
+Le code source, la documentation, le nom et le logo de JANUS sont protégés par le droit d'auteur.
+Aucune licence n'est accordée à ce jour : toute copie, modification, diffusion ou réutilisation,
+totale ou partielle, est interdite sans autorisation écrite préalable. La consultation du code
+publié et l'utilisation du site https://thibautmatis.github.io/JANUS/ ne confèrent aucun droit
+sur le logiciel. Licence en cours de définition.
+
+The source code, documentation, name and logo of JANUS are protected by copyright. No licence
+is granted at this time: any copying, modification, distribution or reuse, in whole or in part,
+is prohibited without prior written permission. Viewing the published code or using the website
+grants no rights in the software. Licence to be defined.
+
+Méthode inspirée de Tracy (Rausch T et al., BMC Genomics 2020;21:230, licence BSD 3-Clause,
+EMBL) : aucun code de Tracy n'est repris ; réimplémentation indépendante en JavaScript.
