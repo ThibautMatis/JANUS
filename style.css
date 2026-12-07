@@ -189,3 +189,10 @@ textarea { font: inherit; color: inherit; background: var(--card); width: 100%; 
 .dc .dv { font: 700 11px/18px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--accent); white-space: nowrap; width: 0; overflow: visible; align-self: flex-start; }
 .dc.invar .dv { border-bottom: 3px solid var(--accent); width: 100%; }
 .dc.invar .dl.ref { text-decoration: underline 2px var(--accent); text-underline-offset: 3px; }
+.deconv-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin: 8px 0 0; }
+.deconv-reads { display: inline-flex; gap: 0; }
+.deconv-reads button { padding: 4px 12px; font-size: 13px; border-radius: 0; }
+.deconv-reads button:first-child { border-radius: 7px 0 0 7px; }
+.deconv-reads button:last-child { border-radius: 0 7px 7px 0; }
+.deconv-reads button:only-child { border-radius: 7px; }
+.deconv-reads button[aria-pressed="true"] { background: var(--accent); color: #fff; }

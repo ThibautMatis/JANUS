@@ -556,7 +556,7 @@ function pickRead(v) {
   const cands = state.results.map(r => {
     const called = v.reads.find(x => x.result === r);
     // Même position génomique sur les deux brins (le changement de lecture reste ainsi sur le variant).
-    const center = centerFor(r, g) ?? (called ? called.readBase - 1 : null);
+    const center = variantCenter(r, v, called ? called.readBase - 1 : null);
     return center === null ? null : { r, center, rank: (r.strand === state.strandPref ? 0 : 2) + (called ? 0 : 1) };
   }).filter(Boolean).sort((a, b) => a.rank - b.rank);
   return cands[0] || null;
@@ -734,7 +734,8 @@ function showTrace(i, center = null) {
   if (!r) return;
   const d = displayOf(r);
   // Repères : variants appelés sur cette lecture et position du variant recherché.
-  const markers = r.variants.map(v => v.readBase - 1);
+  const markers = state.merged.filter(v => v.reads.some(x => x.result === r) || v.supportedBy.some(x => x.name === r.name))
+    .map(v => variantCenter(r, v, v.reads.find(x => x.result === r)?.readBase - 1)).filter(k => Number.isInteger(k));
   const soughtAt = state.sought?.reads.find(x => x.result === r)?.center;
   if (soughtAt !== undefined && soughtAt !== null) markers.push(soughtAt);
   const shown = markers.map(k => toDisp(r, k));
@@ -851,8 +852,35 @@ function deconvolutionColumns(r) {
 function openDeconvolution() {
   const r = view.result;
   if (!r) return;
-  const cols = deconvolutionColumns(r);
-  if (!cols) return;
+  const center = state.focus?.g ?? view.annotationMap.get(Math.round(view.start + view.count / 2))?.g;
+  renderDeconvolution(state.results.indexOf(r), center);
+  const dlg = $('deconvDialog');
+  if (!dlg.open) dlg.showModal();
+}
+
+/** Position génomique au centre de la fenêtre de déconvolution (colonne encadrée, sinon milieu visible). */
+function deconvCenterG() {
+  const row = $('deconvBody').querySelector('.deconv-row');
+  if (!row) return null;
+  const f = row.querySelector('.dc.focus');
+  if (f?.dataset.g) return Number(f.dataset.g);
+  const sc = row.parentElement, mid = sc.scrollLeft + sc.clientWidth / 2;
+  const c = [...row.querySelectorAll('.dc[data-g]')].find(x => x.dataset.g && x.offsetLeft >= mid);
+  return c ? Number(c.dataset.g) : null;
+}
+
+/**
+ * Fenêtre de déconvolution pour la lecture i, centrée sur la position génomique centerG. Une lecture
+ * Reverse s'affiche dans le sens du gène (5′→3′) ou, au choix, dans son sens de lecture (bases
+ * complémentées, gène de droite à gauche), comme sous son chromatogramme.
+ */
+function renderDeconvolution(i, centerG) {
+  const r = state.results[i];
+  if (!r) return;
+  const geneCols = deconvolutionColumns(r);
+  if (!geneCols) return;
+  state.deconvRead = i;
+  const readSense = r.strand === '-' && state.deconvReadSense;
   const m = state.ref.mapper, pos = g => (m ? `c.${m.c(g)}` : `g.${g}`);
   const body = $('deconvBody');
   const row = document.createElement('div');
@@ -860,19 +888,24 @@ function openDeconvolution() {
   const letter = (b, cls) => el('span', { class: `dl ${cls}${'ACGT'.includes(b) ? ' b-' + b : ''}` }, b === ' ' ? '\u00a0' : b === '-' ? '–' : b);
   const link = (a, b) => el('span', { class: 'dk' }, a !== ' ' && a === b && a !== '-' ? '┆' : '\u00a0');
   // Étendue de chaque variant retenu sur la référence (bases supprimées ou remplacées, bases dupliquées,
-  // ou les deux bases qui encadrent une insertion), avec son nom au début.
+  // ou les deux bases qui encadrent une insertion), avec son nom au début (à gauche à l'écran).
   const inRange = state.merged.filter(v => v.reads.some(x => x.result === r) || v.supportedBy.some(x => x.name === r.name));
   const spanOf = new Map();
-  for (const v of inRange) { const { from, to } = alteredSpan(v); for (let g = from; g <= to; g++) if (!spanOf.has(g)) spanOf.set(g, { v, first: g === from }); }
-  let prevIn = null;
-  cols.forEach((c, i) => {
+  for (const v of inRange) { const { from, to } = alteredSpan(v); for (let g = from; g <= to; g++) if (!spanOf.has(g)) spanOf.set(g, v); }
+  let prev = null;
+  for (const c of geneCols) {
+    // Colonne d'insertion (sans position) entre deux bases d'un même variant : dans son étendue aussi.
+    c.sp = c.g !== null ? spanOf.get(c.g) ?? null : prev;
+    if (c.g !== null) prev = c.sp && spanOf.get(c.g + 1) === c.sp ? c.sp : null;
+  }
+  const comp = b => (b === ' ' || b === '-' ? b : complement(b));
+  const cols = readSense ? geneCols.slice().reverse().map(c => ({ ...c, ref: comp(c.ref), a1: comp(c.a1), a2: comp(c.a2) })) : geneCols;
+  const labelled = new Set();
+  for (const c of cols) {
     const diff = (c.a1 !== c.ref && c.a1 !== ' ') || (c.a2 !== c.ref && c.a2 !== ' ');
     const tick = c.g !== null && c.g % 10 === 0 ? pos(c.g) : '';
-    // Colonne d'insertion (sans position) entre deux bases d'un même variant : dans son étendue aussi.
-    const sp = c.g !== null ? spanOf.get(c.g) : prevIn;
-    if (c.g !== null) prevIn = sp && spanOf.get(c.g + 1)?.v === sp.v ? { v: sp.v, first: false } : null;
-    const name = sp?.first ? (sp.v.names.c ? sp.v.names.c.split(':')[1] : sp.v.names.g.split(':')[1]) : '';
-    const col = el('div', { class: 'dc' + (diff ? ' diff' : '') + (sp ? ' invar' : ''), 'data-g': c.g ?? '' },
+    const name = c.sp && !labelled.has(c.sp) ? (labelled.add(c.sp), c.sp.names.c ? c.sp.names.c.split(':')[1] : c.sp.names.g.split(':')[1]) : '';
+    const col = el('div', { class: 'dc' + (diff ? ' diff' : '') + (c.sp ? ' invar' : ''), 'data-g': c.g ?? '' },
       el('span', { class: 'dv' }, name || '\u00a0'),
       el('span', { class: 'dt' }, tick || '\u00a0'),
       letter(c.a1, c.a1 !== c.ref && c.a1 !== ' ' ? 'alt' : ''),
@@ -882,25 +915,41 @@ function openDeconvolution() {
       letter(c.a2, c.a2 !== c.ref && c.a2 !== ' ' ? 'alt' : ''));
     col.title = c.g !== null ? `${pos(c.g)} · allèle 1 ${c.a1} · référence ${c.ref} · allèle 2 ${c.a2}` : `base insérée · allèle 1 ${c.a1} · allèle 2 ${c.a2}`;
     row.append(col);
-  });
+  }
   const labels = el('div', { class: 'deconv-labels' }, el('span', {}, 'Variant'), el('span', {}, '\u00a0'), el('span', {}, 'Allèle 1'), el('span', {}, '\u00a0'), el('span', {}, 'Référence'), el('span', {}, '\u00a0'), el('span', {}, 'Allèle 2'));
   body.replaceChildren(labels, el('div', { class: 'deconv-scroll' }, row));
-  $('deconvInfo').textContent = `${r.name} (${r.strand === '+' ? 'Forward' : 'Reverse'}) · ${pos(cols.find(c => c.g)?.g)} → ${pos([...cols].reverse().find(c => c.g)?.g)} · allèles séparés par JANUS sur cette lecture.`;
+  const ends = [geneCols.find(c => c.g)?.g, [...geneCols].reverse().find(c => c.g)?.g];
+  $('deconvInfo').textContent = `${r.name} · ${pos(ends[0])} → ${pos(ends[1])} · allèles séparés par JANUS sur cette lecture.`;
+  $('deconvSenseNote').textContent = readSense
+    ? 'sens de la lecture Reverse : bases complémentaires, gène de droite à gauche (comme sous son chromatogramme)'
+    : 'sens du gène (5′→3′)';
+  // Choix de la lecture (Forward / Reverse), en restant sur la même position.
+  $('deconvReads').replaceChildren(...state.results.map((x, j) => {
+    if (x.quality?.verdict === 'illisible') return null;
+    const b = el('button', { type: 'button', class: 'ghost', 'aria-pressed': String(j === i), title: x.name }, x.strand === '+' ? 'Forward' : 'Reverse');
+    b.addEventListener('click', () => renderDeconvolution(j, deconvCenterG()));
+    return b;
+  }).filter(Boolean));
+  $('deconvSenseBox').hidden = r.strand !== '-';
+  $('deconvSense').checked = state.deconvReadSense;
   const scrollTo = g => {
     const target = row.querySelector(`.dc[data-g="${g}"]`);
     if (!target) return;
     row.querySelectorAll('.dc.focus').forEach(x => x.classList.remove('focus'));
     target.classList.add('focus');
     const sc = row.parentElement;
+    sc.style.scrollBehavior = 'auto';
     sc.scrollLeft = target.offsetLeft - sc.clientWidth / 2;
+    sc.style.scrollBehavior = '';
   };
   $('deconvVariants').replaceChildren(...(inRange.length ? [el('span', { class: 'note' }, 'Variants retenus : ')] : []),
-    ...inRange.map(v => { const b = el('button', { type: 'button', class: 'ghost' }, v.names.c ? v.names.c.split(':')[1] : v.names.g.split(':')[1]); b.addEventListener('click', () => scrollTo(v.pos + 1)); return b; }));
-  const dlg = $('deconvDialog');
-  if (!dlg.open) dlg.showModal();
-  const center = state.focus?.g ?? view.annotationMap.get(Math.round(view.start + view.count / 2))?.g;
-  requestAnimationFrame(() => scrollTo(center ?? inRange[0]?.pos + 1));
+    ...inRange.map(v => { const b = el('button', { type: 'button', class: 'ghost' }, v.names.c ? v.names.c.split(':')[1] : v.names.g.split(':')[1]); b.addEventListener('click', () => scrollTo(alteredSpan(v).from)); return b; }));
+  requestAnimationFrame(() => scrollTo(centerG ?? (inRange[0] ? alteredSpan(inRange[0]).from : null)));
 }
+$('deconvSense').addEventListener('change', e => {
+  state.deconvReadSense = e.target.checked;
+  renderDeconvolution(state.deconvRead, deconvCenterG());
+});
 $('deconvOpen').addEventListener('click', openDeconvolution);
 $('deconvClose').addEventListener('click', () => $('deconvDialog').close());
 
@@ -1052,10 +1101,19 @@ function alteredSpan(v) {
   return { from: v.pos, to: v.pos + 1 };
 }
 
+/**
+ * Base de la lecture en face du variant sur la référence (première base concernée), sur les deux brins.
+ * readBase, lui, désigne le point de rupture visible (où les doubles pics commencent) : sur une Reverse
+ * il peut être à plusieurs bases du variant, d'où des captures et repères décentrés.
+ */
+function variantCenter(result, v, fallback = null) {
+  return centerFor(result, alteredSpan(v).from) ?? fallback;
+}
+
 /** Capture centrée sur le variant pour chaque lecture qui le soutient (appel direct ou modélisation). */
 function variantFigures(v) {
   const sources = [
-    ...v.reads.map(x => ({ result: x.result, center: x.readBase - 1, how: 'appel direct' })),
+    ...v.reads.map(x => ({ result: x.result, center: variantCenter(x.result, v, x.readBase - 1), how: 'appel direct' })),
     ...v.supportedBy.map(x => {
       const result = state.results.find(r => r.name === x.name);
       if (!result) return null;
