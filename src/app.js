@@ -556,7 +556,7 @@ function pickRead(v) {
   const cands = state.results.map(r => {
     const called = v.reads.find(x => x.result === r);
     // Même position génomique sur les deux brins (le changement de lecture reste ainsi sur le variant).
-    const center = centerFor(r, g) ?? (called ? called.readBase - 1 : null);
+    const center = variantCenter(r, v, called ? called.readBase - 1 : null);
     return center === null ? null : { r, center, rank: (r.strand === state.strandPref ? 0 : 2) + (called ? 0 : 1) };
   }).filter(Boolean).sort((a, b) => a.rank - b.rank);
   return cands[0] || null;
@@ -734,7 +734,8 @@ function showTrace(i, center = null) {
   if (!r) return;
   const d = displayOf(r);
   // Repères : variants appelés sur cette lecture et position du variant recherché.
-  const markers = r.variants.map(v => v.readBase - 1);
+  const markers = state.merged.filter(v => v.reads.some(x => x.result === r) || v.supportedBy.some(x => x.name === r.name))
+    .map(v => variantCenter(r, v, v.reads.find(x => x.result === r)?.readBase - 1)).filter(k => Number.isInteger(k));
   const soughtAt = state.sought?.reads.find(x => x.result === r)?.center;
   if (soughtAt !== undefined && soughtAt !== null) markers.push(soughtAt);
   const shown = markers.map(k => toDisp(r, k));
@@ -1052,10 +1053,19 @@ function alteredSpan(v) {
   return { from: v.pos, to: v.pos + 1 };
 }
 
+/**
+ * Base de la lecture en face du variant sur la référence (première base concernée), sur les deux brins.
+ * readBase, lui, désigne le point de rupture visible (où les doubles pics commencent) : sur une Reverse
+ * il peut être à plusieurs bases du variant, d'où des captures et repères décentrés.
+ */
+function variantCenter(result, v, fallback = null) {
+  return centerFor(result, alteredSpan(v).from) ?? fallback;
+}
+
 /** Capture centrée sur le variant pour chaque lecture qui le soutient (appel direct ou modélisation). */
 function variantFigures(v) {
   const sources = [
-    ...v.reads.map(x => ({ result: x.result, center: x.readBase - 1, how: 'appel direct' })),
+    ...v.reads.map(x => ({ result: x.result, center: variantCenter(x.result, v, x.readBase - 1), how: 'appel direct' })),
     ...v.supportedBy.map(x => {
       const result = state.results.find(r => r.name === x.name);
       if (!result) return null;
