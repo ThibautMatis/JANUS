@@ -164,3 +164,13 @@ test('événements voisins équivalents à une seule délétion : réunis (type 
   _joinNeighbours(m2, ref);
   assert.equal(m2.size, 2);
 });
+
+test('variant recherché « c.X_Ydelins » sans séquence insérée : message clair et étendue conservée', async () => {
+  const { parseVariantC } = await import('../src/hgvs.js');
+  const seq = 'A'.repeat(50) + 'ATGGCCAAACGGTGGTTCAGCCGAAAAAAGGGCTGTTAA' + 'A'.repeat(50);
+  const ref = buildReference({ accession: 'NG_Q.1', seq, transcript: { id: 'NM_Q.1', strand: '+', exons: [[51, 89]] }, cds: { cdsStart: 1, cdsEnd: 39 } });
+  let err = null;
+  try { parseVariantC('c.4_9delins', ref); } catch (e) { err = e; }
+  assert.ok(err && /séquence insérée manque/.test(err.message), err?.message);
+  assert.deepEqual(err.span, { from: 54, to: 59 });
+});
