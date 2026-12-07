@@ -279,7 +279,7 @@ function evaluateSought() {
   if (!text) { $('soughtStatus').hidden = true; renderVariants(); return; }
   if (!state.ref) return renderSoughtError('chargez d’abord une référence (étape 1)');
   let parsed;
-  try { parsed = parseVariantC(text, state.ref); } catch (e) { return renderSoughtError(e.message); }
+  try { parsed = parseVariantC(text, state.ref); } catch (e) { return renderSoughtError(e.message, e.span); }
   const v = parsed.variant;
   Object.assign(v, { key: variantKey(v), names: hgvsNames(v, state.ref), protein: proteinName(v, state.ref), location: variantLocation(v, state.ref.mapper) });
   const s = { variant: v, transcript: parsed.transcript, found: null, near: null, reads: [] };
@@ -303,11 +303,22 @@ function evaluateSought() {
   renderVariants();
 }
 
-function renderSoughtError(message) {
+function renderSoughtError(message, span = null) {
   const box = $('soughtStatus');
   box.hidden = false;
   box.className = 'sought-box error';
   box.replaceChildren(el('b', {}, 'Variant recherché non valide : '), message);
+  // Description incomplète (ex. « c.931_945delins ») : variants appelés sur cette zone, à reprendre d'un clic.
+  if (!span || !state.results.length) return;
+  const near = state.merged.filter(m => m.pos + Math.max(1, m.del.length) >= span.from - 2 && m.pos + 1 <= span.to + 2);
+  box.append(el('p', {}, near.length ? 'Variant(s) appelé(s) sur cette zone :' : 'Aucun variant appelé sur cette zone.'));
+  if (!near.length) return;
+  box.append(el('ul', {}, near.map(m => {
+    const name = m.names.c ? m.names.c.split(':')[1] : m.names.g.split(':')[1];
+    const use = el('button', { type: 'button', class: 'ghost' }, 'Rechercher celui-ci');
+    use.addEventListener('click', () => { $('sought').value = name.replace(/^c\./, ''); $('sought').dispatchEvent(new Event('change')); });
+    return el('li', {}, el('span', { class: 'mono' }, name), ` (${m.status})`, use);
+  })));
 }
 
 /** Verdict d'une lecture sur le variant recherché. */
@@ -355,6 +366,8 @@ function renderSought() {
 }
 
 $('sought').addEventListener('change', () => {
+  // « c. » déjà affiché devant le champ : retiré s'il a été tapé ou collé.
+  $('sought').value = $('sought').value.trim().replace(/^c\.\s*/i, '');
   evaluateSought();
   if (!state.results.length) return;
   // Le variant recherché, s'il est trouvé, est coché pour le rapport ; les autres choix sont conservés.

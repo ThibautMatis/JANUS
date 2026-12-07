@@ -149,7 +149,9 @@ export function parseVariantC(text, ref) {
   let transcript = null;
   const prefixed = s.match(/^([A-Z]{2}_[A-Z0-9]+(?:\.\d+)?)(?:\([^)]*\))?:(.*)$/i);
   if (prefixed) { transcript = prefixed[1].toUpperCase(); s = prefixed[2]; }
-  if (!/^c\./i.test(s)) throw new Error('la description doit commencer par « c. » (ex. c.1813dup)');
+  // « c. » facultatif : « 1813dup », « 212-25_239del », « -25A>G », « *40del » sont lus comme des positions c.
+  if (!/^c\./i.test(s) && /^\(?[-*]?\d/.test(s)) s = 'c.' + s;
+  if (!/^c\./i.test(s)) throw new Error('la description doit être une position c. (ex. 1813dup ou c.1813dup)');
   s = s.slice(2).replace(/^\((.*)\)$/, '$1');
   const m = s.match(/^([-*]?\d+(?:[+-]\d+)?)(?:_([-*]?\d+(?:[+-]\d+)?))?(.*)$/);
   if (!m) throw new Error(`position illisible dans « ${text} »`);
@@ -172,6 +174,12 @@ export function parseVariantC(text, ref) {
     v = { pos: hi, del: '', ins: span };
   } else if ((k = rest.match(/^DELINS([ACGT]+)$/))) {
     v = { pos: lo - 1, del: span, ins: k[1] };
+  } else if (rest === 'DELINS' || rest === 'INS') {
+    // Séquence insérée non précisée : description incomplète (HGVS exige les bases insérées). On garde
+    // l'étendue pour proposer les variants appelés à cet endroit.
+    const err = new Error(`la séquence insérée manque : HGVS l’exige après « ${rest.toLowerCase()} » (ex. ${at}${rest.toLowerCase()}TCT)`);
+    err.span = { from: lo, to: hi };
+    throw err;
   } else if ((k = rest.match(/^INS([ACGT]+)$/))) {
     if (hi !== lo + 1) throw new Error('une insertion se note entre deux positions voisines (ex. c.68_69insAT)');
     v = { pos: lo, del: '', ins: k[1] };

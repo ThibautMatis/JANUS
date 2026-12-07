@@ -120,7 +120,7 @@ test('lecture d’une description c. tapée par l’utilisateur', async () => {
   assert.equal(parseVariantC('c.3dup', ref).variant.type, 'dup');
   assert.equal(parseVariantC('c.5_6insGG', ref).variant.ins.length, 2);
   assert.throws(() => parseVariantC(`c.1${seq[150] === 'A' ? 'C' : 'A'}>T`, ref), /la référence porte/);
-  assert.throws(() => parseVariantC('1813dup', ref), /commencer par « c. »/);
+  assert.throws(() => parseVariantC('p.Arg12Ter', ref), /position c./);
   assert.throws(() => parseVariantC('c.5xyz', ref), /type de variant/);
 });
 
@@ -163,4 +163,23 @@ test('événements voisins équivalents à une seule délétion : réunis (type 
   const m2 = new Map([[c.key, c], [b.key, b]]);
   _joinNeighbours(m2, ref);
   assert.equal(m2.size, 2);
+});
+
+test('variant recherché « c.X_Ydelins » sans séquence insérée : message clair et étendue conservée', async () => {
+  const { parseVariantC } = await import('../src/hgvs.js');
+  const seq = 'A'.repeat(50) + 'ATGGCCAAACGGTGGTTCAGCCGAAAAAAGGGCTGTTAA' + 'A'.repeat(50);
+  const ref = buildReference({ accession: 'NG_Q.1', seq, transcript: { id: 'NM_Q.1', strand: '+', exons: [[51, 89]] }, cds: { cdsStart: 1, cdsEnd: 39 } });
+  let err = null;
+  try { parseVariantC('c.4_9delins', ref); } catch (e) { err = e; }
+  assert.ok(err && /séquence insérée manque/.test(err.message), err?.message);
+  assert.deepEqual(err.span, { from: 54, to: 59 });
+});
+
+test('variant recherché : « c. » facultatif', async () => {
+  const { parseVariantC } = await import('../src/hgvs.js');
+  const seq = 'A'.repeat(50) + 'ATGGCCAAACGGTGGTTCAGCCGAAAAAAGGGCTGTTAA' + 'A'.repeat(50);
+  const ref = buildReference({ accession: 'NG_Q.1', seq, transcript: { id: 'NM_Q.1', strand: '+', exons: [[51, 89]] }, cds: { cdsStart: 1, cdsEnd: 39 } });
+  for (const [with_, without] of [['c.4_9del', '4_9del'], ['c.10C>T', '10C>T'], ['NM_Q.1:c.4_9del', 'NM_Q.1:c.4_9del']]) {
+    assert.deepEqual(parseVariantC(without, ref).variant, parseVariantC(with_, ref).variant);
+  }
 });
