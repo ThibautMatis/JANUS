@@ -149,7 +149,9 @@ export function parseVariantC(text, ref) {
   let transcript = null;
   const prefixed = s.match(/^([A-Z]{2}_[A-Z0-9]+(?:\.\d+)?)(?:\([^)]*\))?:(.*)$/i);
   if (prefixed) { transcript = prefixed[1].toUpperCase(); s = prefixed[2]; }
-  if (!/^c\./i.test(s)) throw new Error('la description doit commencer par « c. » (ex. c.1813dup)');
+  // « c. » facultatif : « 1813dup », « 212-25_239del », « -25A>G », « *40del » sont lus comme des positions c.
+  if (!/^c\./i.test(s) && /^\(?[-*]?\d/.test(s)) s = 'c.' + s;
+  if (!/^c\./i.test(s)) throw new Error('la description doit être une position c. (ex. 1813dup ou c.1813dup)');
   s = s.slice(2).replace(/^\((.*)\)$/, '$1');
   const m = s.match(/^([-*]?\d+(?:[+-]\d+)?)(?:_([-*]?\d+(?:[+-]\d+)?))?(.*)$/);
   if (!m) throw new Error(`position illisible dans « ${text} »`);

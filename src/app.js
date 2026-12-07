@@ -316,7 +316,7 @@ function renderSoughtError(message, span = null) {
   box.append(el('ul', {}, near.map(m => {
     const name = m.names.c ? m.names.c.split(':')[1] : m.names.g.split(':')[1];
     const use = el('button', { type: 'button', class: 'ghost' }, 'Rechercher celui-ci');
-    use.addEventListener('click', () => { $('sought').value = name; $('sought').dispatchEvent(new Event('change')); });
+    use.addEventListener('click', () => { $('sought').value = name.replace(/^c\./, ''); $('sought').dispatchEvent(new Event('change')); });
     return el('li', {}, el('span', { class: 'mono' }, name), ` (${m.status})`, use);
   })));
 }
@@ -366,6 +366,8 @@ function renderSought() {
 }
 
 $('sought').addEventListener('change', () => {
+  // « c. » déjà affiché devant le champ : retiré s'il a été tapé ou collé.
+  $('sought').value = $('sought').value.trim().replace(/^c\.\s*/i, '');
   evaluateSought();
   if (!state.results.length) return;
   // Le variant recherché, s'il est trouvé, est coché pour le rapport ; les autres choix sont conservés.

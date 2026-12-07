@@ -122,7 +122,9 @@ textarea { font: inherit; color: inherit; background: var(--card); width: 100%; 
   #reportView { display: block !important; border: 0; padding: 0; margin: 0; }
 }
 
-#sought { width: 220px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+#sought { width: 200px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; border-radius: 0 6px 6px 0; margin-top: 0; }
+.prefix-field { display: flex; align-items: stretch; margin-top: 4px; }
+.prefix-field .prefix { display: grid; place-items: center; padding: 0 8px; border: 1px solid var(--border); border-right: 0; border-radius: 6px 0 0 6px; background: var(--status); color: var(--muted); font: 600 14px ui-monospace, SFMono-Regular, Menlo, monospace; }
 .sought-box { margin-top: 10px; padding: 12px 14px; border-radius: 8px; border: 1px solid var(--border); border-left: 4px solid var(--accent); background: var(--card); font-size: 14px; }
 .sought-box.found { border-left-color: var(--ok); }
 .sought-box.absent { border-left-color: var(--warn); }
