@@ -893,7 +893,9 @@ function renderDeconvolution(i, centerG) {
   const geneCols = deconvolutionColumns(r);
   if (!geneCols) return;
   state.deconvRead = i;
-  const readSense = r.strand === '-' && state.deconvReadSense;
+  // Reverse : affichée comme son chromatogramme (retournée, bases complémentaires), sauf si l'option
+  // « sens du gène » est cochée — la même que sous le chromatogramme.
+  const readSense = r.strand === '-' && !state.flipReverse;
   const m = state.ref.mapper, pos = g => (m ? `c.${m.c(g)}` : `g.${g}`);
   const body = $('deconvBody');
   const row = document.createElement('div');
@@ -944,7 +946,7 @@ function renderDeconvolution(i, centerG) {
     return b;
   }).filter(Boolean));
   $('deconvSenseBox').hidden = r.strand !== '-';
-  $('deconvSense').checked = state.deconvReadSense;
+  $('deconvSense').checked = state.flipReverse;
   const scrollTo = g => {
     const target = row.querySelector(`.dc[data-g="${g}"]`);
     if (!target) return;
@@ -960,7 +962,10 @@ function renderDeconvolution(i, centerG) {
   requestAnimationFrame(() => scrollTo(centerG ?? (inRange[0] ? alteredSpan(inRange[0]).from : null)));
 }
 $('deconvSense').addEventListener('change', e => {
-  state.deconvReadSense = e.target.checked;
+  state.flipReverse = e.target.checked;
+  try { localStorage.setItem('janus.flip', state.flipReverse ? '1' : '0'); } catch { /* facultatif */ }
+  // Le chromatogramme suit le même choix.
+  if (view.result) showTrace(state.results.indexOf(view.result), state.focus ? centerFor(view.result, state.focus.g) : null);
   renderDeconvolution(state.deconvRead, deconvCenterG());
 });
 $('deconvOpen').addEventListener('click', openDeconvolution);
