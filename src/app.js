@@ -69,7 +69,17 @@ function describeReference(ref) {
   return lines.join('\n');
 }
 
+/**
+ * Nouvelle analyse ou nouvelle référence : on oublie la position suivie (sinon le centrage gardait le
+ * variant de la requête précédente).
+ */
+function resetTraceInfo() {
+  state.focus = null;
+  if ($('deconvDialog').open) $('deconvDialog').close();
+}
+
 function setReference(ref) {
+  resetTraceInfo();
   state.ref = ref;
   markQuickGene(String(geneOf(ref) || '').toUpperCase());
   setStatus('refStatus', describeReference(ref));
@@ -213,6 +223,7 @@ $('analyze').addEventListener('click', async () => {
     }
   }
   state.results = results;
+  resetTraceInfo();
   state.failed = failed;
   $('gnomadStatus').hidden = true;
   // Une lecture illisible n'apporte que du bruit : ni appels, ni confirmation.
@@ -782,20 +793,10 @@ function renderStrandNote(r, d) {
     : '⇄ Lecture Reverse affichée dans son sens de lecture : brin complémentaire, le gène va de droite à gauche.';
 }
 
+/** Base sélectionnée (clic sur un pic ou variant) : devient la position suivie. */
 function describeBase(k) {
-  const r = view.result;
-  if (!r) return;
-  const a = view.annotationMap.get(k), o = toOrig(r, k);
-  let text = `${r.name} · base ${o + 1} : ${view.disp.read.bases[k]}`;
-  if (a?.g) {
-    state.focus = { g: a.g };
-    text += ` · g.${a.g}`;
-    if (state.ref.mapper) text += ` · c.${state.ref.mapper.c(a.g)}`;
-    text += ` · génome ${a.genome} · allèle 1 ${a.a1} · allèle 2 ${a.a2}${view.disp.flipped ? ' (sens du gène)' : r.strand === '-' ? ' (brin −)' : ''}`;
-  } else if (o < r.trim[0] || o >= r.trim[1]) {
-    text += ' · hors de la zone analysée (extrémité de lecture)';
-  }
-  setStatus('baseInfo', text);
+  const a = view.result && view.annotationMap.get(k);
+  if (a?.g) state.focus = { g: a.g };
 }
 
 // Changement de lecture : on garde la position suivie (variant cliqué ou base sélectionnée) et l'on
@@ -806,7 +807,6 @@ $('traceRead').addEventListener('change', e => {
   state.strandPref = r.strand;
   const center = state.focus ? centerFor(r, state.focus.g) : null;
   showTrace(i, center);
-  if (state.focus && center === null) setStatus('baseInfo', `${r.name} ne couvre pas la position suivie (${state.ref.mapper ? `c.${state.ref.mapper.c(state.focus.g)}` : `g.${state.focus.g}`}).`);
 });
 $('flipReverse').addEventListener('change', e => {
   state.flipReverse = e.target.checked;
