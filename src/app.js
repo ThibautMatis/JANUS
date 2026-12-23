@@ -69,7 +69,20 @@ function describeReference(ref) {
   return lines.join('\n');
 }
 
+/**
+ * Nouvelle analyse ou nouvelle référence : on oublie la position suivie et le texte sous le chromatogramme
+ * (sinon la ligne d'information et le centrage gardaient le variant de la requête précédente).
+ */
+function resetTraceInfo() {
+  state.focus = null;
+  const info = $('baseInfo');
+  info.textContent = '—';
+  info.classList.remove('error');
+  if ($('deconvDialog').open) $('deconvDialog').close();
+}
+
 function setReference(ref) {
+  resetTraceInfo();
   state.ref = ref;
   markQuickGene(String(geneOf(ref) || '').toUpperCase());
   setStatus('refStatus', describeReference(ref));
@@ -213,6 +226,7 @@ $('analyze').addEventListener('click', async () => {
     }
   }
   state.results = results;
+  resetTraceInfo();
   state.failed = failed;
   $('gnomadStatus').hidden = true;
   // Une lecture illisible n'apporte que du bruit : ni appels, ni confirmation.
