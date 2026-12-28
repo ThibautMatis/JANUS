@@ -33,10 +33,31 @@ test('conclusion : aucun variant retenu', () => {
 test('conclusion : variant recherché non retrouvé', () => {
   const sought = { names: { c: 'NM_000059.4:c.1813dup', g: 'NG_012772.3:g.1dup' }, protein: { short: 'p.(Ile605Asnfs*11)' } };
   const brca = { ...ref, transcript: { id: 'NM_000059.4', gene: 'BRCA2' } };
-  assert.equal(conclusion([], brca, results, [sought]),
+  assert.equal(conclusion([], brca, results, { variant: sought, outcome: 'absent' }),
     'Absence du variant NM_000059.4:c.1813dup p.(Ile605Asnfs*11) recherché dans le gène BRCA2.\nPatient non porteur.');
-  const text = conclusion([{ variant: del, classId: '1' }], brca, results, [sought]).split('\n');
+  const text = conclusion([{ variant: del, classId: '1' }], brca, results, { variant: sought, outcome: 'absent' }).split('\n');
   assert.equal(text.length, 3);
   assert.match(text[1], /^Détection .* bénin /);
   assert.equal(text[2], 'Patient porteur.');
+});
+
+test('conclusion : position recherchée non lue, jamais « Patient non porteur »', () => {
+  const variant = { names: { c: 'NM_000251.2:c.900del', g: 'NG_007110.2:g.1000del' }, protein: { short: 'p.?' } };
+  const sought = { variant, outcome: 'non concluant', reason: 'position non couverte par les lectures' };
+  assert.equal(conclusion([], ref, results, sought),
+    'Recherche non concluante du variant NM_000251.2:c.900del p.? dans le gène MSH2 : position non couverte par les lectures.\nStatut de portage non déterminé.');
+  const text = conclusion([{ variant: del, classId: '5' }], ref, results, sought);
+  assert.match(text, /^Recherche non concluante .*\nDétection .*\nPatient porteur\.$/);
+});
+
+test('conclusion : absence lue sur un seul brin signalée', () => {
+  const variant = { names: { c: 'NM_000251.2:c.200del' }, protein: null };
+  assert.equal(conclusion([], ref, results, { variant, outcome: 'absent', singleStrand: true }),
+    'Absence du variant NM_000251.2:c.200del recherché dans le gène MSH2. Position lue sur un seul brin : à vérifier.\nPatient non porteur.');
+});
+
+test('conclusion : aucune lecture exploitable, ou lectures disjointes', () => {
+  assert.equal(conclusion([], ref, results.slice(1)), 'Analyse non concluante du gène MSH2 : aucune lecture exploitable.\nStatut de portage non déterminé.');
+  const apart = [{ refStart: 150, refEnd: 400, quality: { verdict: 'bonne' } }, { refStart: 600, refEnd: 800, quality: { verdict: 'bonne' } }];
+  assert.match(conclusion([], ref, apart), /c\.50_300 et c\.500_700\)/);
 });

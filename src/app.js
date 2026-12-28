@@ -1,7 +1,8 @@
 // Interface de JANUS : chargement de la référence, analyse des .ab1, résultats et chromatogramme.
 
 import { parseABIF } from './abif.js';
-import { analyzeRead, mergeCalls, modelSupport } from './decompose.js';
+import { analyzeRead, mergeCalls } from './decompose.js';
+import { readEvidence, soughtOutcome } from './sought.js';
 import { fetchGenBank, loadGene, referenceFromRecord, referenceFromFasta, referenceFromGenBank, preferredTranscript, listTranscripts } from './reference.js';
 import { complement } from './sequence.js';
 import { alignStrings } from './align.js';
@@ -250,7 +251,7 @@ $('analyze').addEventListener('click', async () => {
   // Variant recherché absent : chromatogramme positionné sur sa position, sur la première lecture informative.
   const s = state.sought;
   if (s && !s.found) {
-    const first = s.reads.find(x => x.center !== null && x.gain !== null) || s.reads.find(x => x.center !== null);
+    const first = s.reads.find(x => x.center !== null && ['signal', 'absent'].includes(x.evidence)) || s.reads.find(x => x.center !== null);
     if (first) focusOn(s.variant.pos + 1, { r: first.result, center: first.center });
   }
 });
@@ -316,8 +317,9 @@ function evaluateSought() {
     if (!s.found && v.type !== 'snv') s.near = state.merged.find(m => m.type !== 'snv' && net(m) === net(v) && Math.abs(m.pos - v.pos) <= 10) || null;
     for (const r of state.results.filter(x => x.quality.verdict !== 'illisible')) {
       const called = s.found?.reads.some(x => x.result === r) ? 'direct' : s.found?.supportedBy.some(x => x.name === r.name) ? 'modèle' : null;
-      s.reads.push({ result: r, called, gain: modelSupport(r, v, state.ref.seq), center: centerFor(r, v.pos + 1) });
+      s.reads.push({ result: r, strand: r.strand, evidence: readEvidence(r, v, state.ref.seq, called), center: centerFor(r, v.pos + 1) });
     }
+    Object.assign(s, soughtOutcome(s));
   }
   state.sought = s;
   renderSought();
@@ -342,14 +344,16 @@ function renderSoughtError(message, span = null) {
   })));
 }
 
-/** Verdict d'une lecture sur le variant recherché. */
-function soughtReadVerdict(s, x) {
-  if (x.called === 'direct') return 'variant appelé';
-  if (x.called === 'modèle') return 'variant confirmé par modélisation (lecture débutant dans la zone décalée)';
-  if (x.gain === null) return x.center === null ? 'position non couverte' : 'non informative à cette position (trop près d’une extrémité)';
-  const strong = s.variant.type === 'snv' ? 2 : 20;
-  return x.gain >= strong ? 'signal compatible avec le variant, mais non appelé : à vérifier sur le chromatogramme' : 'pas de signal du variant à cette position';
-}
+/** Verdict d'une lecture sur le variant recherché, selon readEvidence (sought.js). */
+const READ_VERDICT = {
+  direct: 'variant appelé',
+  modèle: 'variant confirmé par modélisation (lecture débutant dans la zone décalée)',
+  signal: 'signal compatible avec le variant, mais non appelé : à vérifier sur le chromatogramme',
+  absent: 'pas de signal du variant à cette position',
+  'non couverte': 'position non couverte',
+  extrémité: 'non informative à cette position (trop près d’une extrémité)',
+  'zone illisible': 'non informative à cette position (signal local illisible)',
+};
 
 function renderSought() {
   const s = state.sought, box = $('soughtStatus');
@@ -358,7 +362,8 @@ function renderSought() {
   const name = `${v.names.c}${v.protein?.short ? ` ${v.protein.short}` : ''}`;
   const status = !state.results.length ? tag('sera recherché à l’analyse', 'warn')
     : s.found ? tag(`trouvé — ${s.found.status}`, s.found.status === 'confirmé F/R' ? 'ok' : 'warn')
-    : tag('non retrouvé', 'bad');
+    : s.outcome === 'absent' ? tag(s.singleStrand ? 'non retrouvé — un seul brin' : 'non retrouvé', 'bad')
+    : tag('non concluant', 'warn');
   box.className = 'sought-box' + (!state.results.length ? '' : s.found ? ' found' : ' absent');
   const lines = [];
   if (s.transcript && state.ref.transcript && s.transcript !== state.ref.transcript.id) {
@@ -371,6 +376,7 @@ function renderSought() {
       lines.push(el('li', {}, `même allèle, décrit dans le tableau comme : ${s.foundAs.map(m => m.names.c || m.names.g).join(' + ')}`));
     }
   }
+  if (s.outcome === 'non concluant') lines.push(el('li', {}, el('b', {}, `On ne peut pas conclure à l’absence du variant : ${s.reason}.`)));
   if (s.near) lines.push(el('li', {}, `≈ indel de même taille appelé à proximité : ${s.near.names.c || s.near.names.g} — vérifier s’il s’agit du même événement décrit autrement.`));
   for (const x of s.reads) {
     const go = el('button', { type: 'button', class: 'ghost' }, 'Voir');
@@ -379,7 +385,7 @@ function renderSought() {
       focusOn(v.pos + 1, { r: x.result, center: x.center });
       $('step-trace').scrollIntoView({ behavior: 'smooth', block: 'start' });
     });
-    lines.push(el('li', {}, `${x.result.name} (${x.result.strand === '+' ? 'Forward' : 'Reverse'}) : ${soughtReadVerdict(s, x)}`, x.center !== null ? go : null));
+    lines.push(el('li', {}, `${x.result.name} (${x.result.strand === '+' ? 'Forward' : 'Reverse'}) : ${READ_VERDICT[x.evidence]}`, x.center !== null ? go : null));
   }
   box.replaceChildren(
     el('h3', {}, 'Variant recherché : ', el('span', { class: 'mono' }, name), v.location ? el('span', { class: 'note' }, `(${v.location})`) : null, status),
@@ -1067,7 +1073,7 @@ function renderReportTable() {
   const body = $('reportTable').querySelector('tbody');
   body.replaceChildren();
   if (!state.merged.length) {
-    body.append(el('tr', {}, el('td', { colSpan: 4, class: 'empty' }, state.results.length ? 'Aucun variant détecté : le rapport conclura à l’absence de variant dans la région analysée.' : 'Lancez d’abord une analyse.')));
+    body.append(el('tr', {}, el('td', { colSpan: 4, class: 'empty' }, state.results.length ? 'Aucun variant détecté.' : 'Lancez d’abord une analyse.')));
     return;
   }
   for (const v of state.merged) {
@@ -1096,8 +1102,7 @@ function renderReportTable() {
 
 function updateConclusion(force = false) {
   if (report.edited && !force) return;
-  const absent = state.sought && !state.sought.found ? [state.sought.variant] : [];
-  $('repConclusion').value = state.ref && state.results.length ? conclusion(selectedForReport(), state.ref, state.results, absent) : '';
+  $('repConclusion').value = state.ref && state.results.length ? conclusion(selectedForReport(), state.ref, state.results, state.sought) : '';
   report.edited = false;
 }
 
@@ -1182,7 +1187,7 @@ function soughtSection() {
   const v = s.variant;
   const name = `${v.names.c}${v.protein?.short ? ` ${v.protein.short}` : ''}`;
   const out = [el('h2', {}, 'Variant recherché'),
-    el('p', {}, el('span', { class: 'mono' }, name), v.location ? ` (${v.location})` : '', ' — ', s.found ? `trouvé (${s.found.status})` : 'non retrouvé')];
+    el('p', {}, el('span', { class: 'mono' }, name), v.location ? ` (${v.location})` : '', ' — ', s.found ? `trouvé (${s.found.status})` : s.outcome === 'absent' ? 'non retrouvé' : `recherche non concluante : ${s.reason}`)];
   if (s.found) return out; // ses captures figurent avec les variants retenus
   for (const x of s.reads) {
     if (x.center === null) continue;
@@ -1194,7 +1199,7 @@ function soughtSection() {
     out.push(el('figure', {},
       directionBadge(x.result),
       el('img', { src: report.images.get(key), alt: `Chromatogramme ${x.result.name} à la position ${v.names.c}` }),
-      el('figcaption', {}, `${x.result.name} (${x.result.strand === '+' ? 'Forward' : 'Reverse'}) — position du variant recherché surlignée, bases de référence concernées encadrées en rouge : ${soughtReadVerdict(s, x)}.`)));
+      el('figcaption', {}, `${x.result.name} (${x.result.strand === '+' ? 'Forward' : 'Reverse'}) — position du variant recherché surlignée, bases de référence concernées encadrées en rouge : ${READ_VERDICT[x.evidence]}.`)));
   }
   return out;
 }

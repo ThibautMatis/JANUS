@@ -17,26 +17,40 @@ export const geneOf = ref => ref.transcript?.gene || ref.definition?.match(/\(([
 export function analysedRegion(ref, results) {
   const usable = results.filter(r => r.quality?.verdict !== 'illisible');
   if (!usable.length) return null;
-  const start = Math.min(...usable.map(r => r.refStart)), end = Math.max(...usable.map(r => r.refEnd));
-  return ref.mapper ? `c.${ref.mapper.c(start)}_${ref.mapper.c(end)}` : `g.${start}_${end}`;
+  // Lectures disjointes : l'intervalle qui les sépare n'a pas été lu, il ne fait pas partie de la région.
+  const parts = [];
+  for (const { refStart, refEnd } of usable.slice().sort((a, b) => a.refStart - b.refStart)) {
+    const last = parts.at(-1);
+    if (last && refStart <= last[1] + 1) last[1] = Math.max(last[1], refEnd); else parts.push([refStart, refEnd]);
+  }
+  return parts.map(([a, b]) => (ref.mapper ? `c.${ref.mapper.c(a)}_${ref.mapper.c(b)}` : `g.${a}_${b}`)).join(' et ');
 }
 
+const UNDETERMINED = 'Statut de portage non déterminé.';
+
 /**
- * Conclusion : absence du ou des variants recherchés non retrouvés (`absent`), puis une phrase par
- * variant retenu, {variant, classId}, et enfin « Patient porteur. » ou « Patient non porteur. ».
- * Sans variant recherché ni retenu : absence de variant dans la région analysée.
+ * Conclusion : résultat de la recherche si le variant recherché n'est pas trouvé (`sought` : { variant,
+ * outcome, reason, singleStrand }, voir sought.js), puis une phrase par variant retenu,
+ * {variant, classId}, et enfin « Patient porteur. » ou « Patient non porteur. ».
+ * On n'écrit « Patient non porteur. » que si la position recherchée a été lue. Sans variant recherché ni
+ * retenu : absence de variant dans la région analysée, à condition qu'une lecture soit exploitable.
  */
-export function conclusion(selected, ref, results, absent = []) {
+export function conclusion(selected, ref, results, sought = null) {
   const gene = geneOf(ref);
   const transcript = ref.transcript?.id;
-  if (absent.length) {
-    const lines = absent.map(v => `Absence du variant ${v.names.c || v.names.g}${v.protein?.short ? ` ${v.protein.short}` : ''} recherché dans le gène ${gene}.`);
+  if (sought && sought.outcome !== 'trouvé') {
+    const v = sought.variant, name = `${v.names.c || v.names.g}${v.protein?.short ? ` ${v.protein.short}` : ''}`;
+    const absent = sought.outcome === 'absent';
+    const line = absent
+      ? `Absence du variant ${name} recherché dans le gène ${gene}.${sought.singleStrand ? ' Position lue sur un seul brin : à vérifier.' : ''}`
+      : `Recherche non concluante du variant ${name} dans le gène ${gene} : ${sought.reason}.`;
     const found = selected.length ? conclusion(selected, ref, results).split('\n').slice(0, -1) : [];
-    return [...lines, ...found, selected.length ? 'Patient porteur.' : 'Patient non porteur.'].join('\n');
+    return [line, ...found, selected.length ? 'Patient porteur.' : absent ? 'Patient non porteur.' : UNDETERMINED].join('\n');
   }
   if (!selected.length) {
     const region = analysedRegion(ref, results);
-    return `Absence de variant détecté dans la région analysée du gène ${gene}${transcript ? ` (${transcript}` : ''}${region ? `${transcript ? ', ' : ' ('}${region})` : transcript ? ')' : ''}.\nPatient non porteur.`;
+    if (!region) return `Analyse non concluante du gène ${gene} : aucune lecture exploitable.\n${UNDETERMINED}`;
+    return `Absence de variant détecté dans la région analysée du gène ${gene}${transcript ? ` (${transcript}` : ''}${transcript ? ', ' : ' ('}${region}).\nPatient non porteur.`;
   }
   return selected.map(({ variant: v, classId }) => {
     const cls = classOf(classId);
