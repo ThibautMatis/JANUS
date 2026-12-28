@@ -1,0 +1,191 @@
+// Lot à évaluer : lignes du tableau → cas, puis association des fichiers .ab1 à chaque cas.
+
+const plain = s => String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+
+// Ordre important : « autres variants » avant « variant », « fichiers » avant « sequence ».
+const COLUMNS = [
+  ['known', /autre|polymorphisme|connu/],
+  ['files', /fichier|file|^ab1$/],
+  ['expected', /attendu|statut|resultat|portage|porteur/],
+  ['transcript', /transcri|^nm/],
+  ['gene', /gene/],
+  ['mutation', /mutation|varia|hgvs/],
+  ['id', /identifiant|^id\b|echantillon|sample|patient|prelevement|sequence|abi|numero|^n°/],
+];
+const NONE = /^(negatif|negative|neg|aucune?|aucune? mutation|aucun variant|sans mutation|wt|normal|sauvage)$/;
+const PRESENT = /^(detectee?|presente?|positif|positive|porteur|porteuse|oui|mutee?|heterozygote|homozygote|1|\+)$/;
+const ABSENT = /^(non[ -]?detectee?|absente?|negatif|negative|neg|non[ -]?porteu(r|se)|non|non[ -]?mutee?|0)$/;
+const UNTESTED = /^(non[ -]?testee?|non[ -]?faite?|nt|na)$/;
+// Mots en majuscules qui ne sont pas des symboles de gène dans la colonne Mutation (GEC : préfixe du laboratoire).
+const NOT_GENE = /^(GEC|DEL|DUP|INS|DELINS|EXONS?|EX\d*|IVS\d*|CNV|HET|HOM|VUS)$/i;
+
+/** « MSH6 (NM_000179.2) » → gène et transcrit. */
+export function cleanGene(text) {
+  const transcript = text.match(/N[MR]_\d+(?:\.\d+)?/i)?.[0].toUpperCase() ?? '';
+  return { gene: text.replace(/\(.*$|N[MR]_.*$/i, '').trim().toUpperCase(), transcript };
+}
+
+/**
+ * Colonne Mutation → { text, gene, transcript, protein, outOfScope } : seule la description c. est gardée.
+ * « GEC c.123dupA p.(Val42Glyfs*6) » → c.123dupA ; gene : autre gène cité devant la description.
+ */
+export function cleanMutation(raw) {
+  const s = String(raw).trim();
+  const at = s.search(/(?<![A-Za-z])c\./i);
+  const before = at < 0 ? s : s.slice(0, at);
+  const out = {
+    text: at < 0 ? '' : s.slice(at).split(/\s+(?=\(?[pr]\.)|[\s;,]*\(?[pr]\./)[0].replace(/\s+/g, ''),
+    gene: (before.match(/(?<![A-Za-z0-9_])[A-Z][A-Z0-9]{2,9}(?![A-Za-z0-9_])/g) || []).find(x => !NOT_GENE.test(x)) ?? '',
+    transcript: before.match(/N[MR]_\d+(?:\.\d+)?/i)?.[0].toUpperCase() ?? '',
+    protein: s.match(/p\.\(?([A-Z][a-z]{2}\d+)/)?.[1] ?? '',
+    outOfScope: '',
+  };
+  if (/\bex(on)?s?\s*\d/i.test(before) || out.text.includes('?')) out.outOfScope = 'réarrangement d’exons ou bornes inconnues, non recherché par JANUS';
+  else if (at < 0 && /^[-*]?\d/.test(s)) out.text = 'c.' + s.split(/\s/)[0]; // « 1813dup » : c. sous-entendu
+  return out;
+}
+
+/**
+ * Cas du tableau : { line, id, gene, transcript, mutation, expected, known, files, error, excluded }.
+ * expected : 'présent' (mutation à retrouver), 'absent' (mutation recherchée que le patient ne porte pas),
+ * ou 'aucun' (aucun variant attendu). excluded : ligne valide mais hors du calcul (non testée, hors champ) ;
+ * error : ligne à corriger.
+ */
+export function casesOf(rows) {
+  const h = rows.findIndex(r => r.filter(Boolean).length > 1);
+  if (h < 0) throw new Error('tableau vide');
+  const col = {};
+  rows[h].forEach((title, i) => {
+    const key = COLUMNS.find(([k, re]) => re.test(plain(title)) && !(k in col))?.[0];
+    if (key) col[key] = i;
+  });
+  const missing = [['id', 'identifiant'], ['mutation', 'mutation']].filter(([k]) => !(k in col)).map(x => `« ${x[1]} »`);
+  if (missing.length) throw new Error(`colonne ${missing.join(' et ')} introuvable (en-têtes lus : ${rows[h].filter(Boolean).join(', ')})`);
+  const cases = [];
+  rows.slice(h + 1).forEach((r, k) => {
+    if (!r.some(Boolean)) return;
+    const get = key => (key in col ? r[col[key]] ?? '' : '').trim();
+    const raw = get('mutation'), status = plain(get('expected')).replace(/[.\s]+$/, ''), none = NONE.test(plain(raw));
+    const g = cleanGene(get('gene')), m = none ? cleanMutation('') : cleanMutation(raw);
+    const c = { line: h + k + 2, id: get('id'), raw, error: null, excluded: null,
+      gene: g.gene || m.gene, transcript: cleanGene(get('transcript')).transcript || g.transcript || m.transcript,
+      mutation: m.text, protein: m.protein,
+      known: get('known').split(/[;,|]/).map(x => cleanMutation(x).text).filter(Boolean),
+      files: get('files').split(/[;,|]/).map(x => x.trim()).filter(Boolean) };
+    c.expected = none ? 'aucun' : PRESENT.test(status) || !('expected' in col) ? 'présent' : ABSENT.test(status) ? 'absent' : null;
+    // Seuls « détecté » et « non détecté » sont évalués ; tout autre statut écarte la ligne.
+    if (!c.id) c.error = 'identifiant absent';
+    else if (!c.expected) c.excluded = !status ? 'statut absent' : UNTESTED.test(status) ? 'non testé' : `statut « ${get('expected')} »`;
+    else if (m.outOfScope) c.excluded = m.outOfScope;
+    else if (!raw) c.error = 'mutation absente (écrire « négatif » si aucun variant n’est attendu)';
+    else if (none && PRESENT.test(status)) c.error = 'contradiction : aucune mutation indiquée, mais résultat attendu « détecté »';
+    else if (g.gene && m.gene && g.gene !== m.gene) c.error = `gène ${g.gene}, mais la mutation cite ${m.gene} : à corriger`;
+    else if (!none && !m.text) c.error = 'aucune description c. dans la colonne mutation';
+    cases.push(c);
+  });
+  if (!cases.length) throw new Error('aucun cas sous la ligne d’en-tête');
+  // Même prélèvement sur plusieurs lignes : une mutation détectée sur l'une est connue pour les autres.
+  for (const c of cases) for (const o of cases) if (o !== c && o.id === c.id && o.gene === c.gene && o.expected === 'présent' && o.mutation && !o.error && !o.excluded) c.known.push(o.mutation);
+  return cases;
+}
+
+/**
+ * Lignes répétées (même prélèvement, même gène, même variant une fois normalisé) : comptées une fois.
+ * Si elles se contredisent, aucune n'est évaluée. À appeler après prepareCase.
+ */
+export function markDuplicates(cases) {
+  const groups = new Map();
+  for (const c of cases) {
+    if (c.error || c.excluded) continue;
+    const v = c.variant, key = [plain(c.id), c.gene, v ? `${v.pos}:${v.del}>${v.ins}` : 'aucun'].join('|');
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(c);
+  }
+  for (const list of groups.values()) {
+    if (list.length < 2) continue;
+    if (new Set(list.map(c => c.expected)).size > 1) for (const c of list) c.error = `statuts contradictoires pour la même mutation : lignes ${list.map(x => x.line).join(', ')}`;
+    else for (const c of list.slice(1)) c.excluded = `doublon de la ligne ${list[0].line}`;
+  }
+}
+
+const pathOf = f => f.path || f.webkitRelativePath || f.name;
+const baseName = f => plain(f.name).replace(/\.(ab1|abi)$/, '');
+const folderOf = f => plain(pathOf(f).split('/').slice(0, -1).join('/'));
+const namesGene = (f, gene) => new RegExp(`(?<![a-z0-9])${plain(gene)}(?![a-z0-9])`).test(baseName(f));
+
+const PREFIX = 5; // début du numéro de prélèvement, toujours présent dans le nom des fichiers
+const prefixOf = id => plain(id).slice(0, PREFIX);
+
+/**
+ * Lien entre un numéro de prélèvement et un texte (nom de fichier ou de dossier) :
+ *  - 'complet'  : le numéro entier y figure (ou, si le texte en porte un plus court, tout ce qu'il porte) ;
+ *  - 'début'    : seuls les 5 premiers caractères y figurent ;
+ *  - 'contraire': mêmes 5 caractères, mais suite différente (AB123-01 au lieu de AB123-03) ;
+ *  - null       : aucun lien.
+ */
+export function linkOf(id, text) {
+  const start = prefixOf(id), numbers = plain(id).slice(PREFIX).split('-').slice(1);
+  let best = null;
+  for (let at = text.indexOf(start); start && at >= 0; at = text.indexOf(start, at + 1)) {
+    if (/[a-z0-9]/.test(text[at - 1] ?? '')) continue;
+    const rest = text.slice(at + start.length);
+    if (/^\d/.test(rest) && !plain(id).slice(PREFIX).match(/^\d/)) continue; // AB1234 n'est pas AB123
+    if (plain(id).length <= PREFIX) return 'complet';
+    const seen = (rest.match(/^(?:-\d+(?![a-z0-9]))+/)?.[0] ?? '').split('-').slice(1);
+    const link = rest.startsWith(plain(id).slice(PREFIX)) && !/^\d/.test(rest.slice(plain(id).length - PREFIX)) ? 'complet'
+      : !seen.length ? 'début' : seen.every((n, i) => numbers[i] === undefined || numbers[i] === n) ? 'complet' : 'contraire';
+    if (link === 'complet') return link;
+    best = best === 'début' ? best : link;
+  }
+  return best;
+}
+
+/**
+ * Remplit c.reads (fichiers du cas) et c.warnings ; renvoie les fichiers associés à aucun cas.
+ * Une association douteuse n'est pas devinée : la ligne reçoit c.error et demande une colonne « Fichiers ».
+ */
+export function matchFiles(cases, files, otherGenes = []) {
+  const genes = new Set([...otherGenes, ...cases.map(c => c.gene)].filter(Boolean));
+  const ids = [...new Set(cases.map(c => c.id).filter(Boolean))];
+  // Fichiers rangés par début de numéro, pour ne pas relire tout le partage à chaque ligne.
+  const byPrefix = new Map(ids.map(id => [prefixOf(id), []]));
+  for (const f of files) {
+    const text = `${folderOf(f)}/${baseName(f)}`;
+    for (const [p, list] of byPrefix) if (text.includes(p)) list.push(f);
+  }
+  const used = new Set();
+  for (const c of cases) {
+    c.warnings = [];
+    c.reads = [];
+    if (c.error || c.excluded) continue;
+    if (c.files.length) {
+      for (const name of c.files) {
+        const f = files.filter(x => baseName(x) === baseName({ name }));
+        if (f.length === 1) c.reads.push(f[0]);
+        else c.error = f.length ? `plusieurs fichiers nommés ${name}` : `fichier ${name} introuvable`;
+      }
+    } else {
+      const links = byPrefix.get(prefixOf(c.id)).map(f => ({ f, link: linkOf(c.id, baseName(f)) ?? linkOf(c.id, folderOf(f)) })).filter(x => x.link)
+        // Fichier nommant un autre gène que celui de la ligne : écarté.
+        .filter(({ f }) => !c.gene || namesGene(f, c.gene) || ![...genes].some(g => g !== c.gene && namesGene(f, g)));
+      const pick = k => links.filter(x => x.link === k).map(x => x.f);
+      const twins = ids.filter(id => id !== c.id && prefixOf(id) === prefixOf(c.id));
+      c.reads = pick('complet');
+      if (!c.reads.length && pick('début').length) {
+        if (twins.length) c.error = `les fichiers ne portent que « ${c.id.slice(0, PREFIX)} », commun à ${[c.id, ...twins].join(', ')} : préciser la colonne « Fichiers »`;
+        else c.reads = pick('début');
+      } else if (!c.reads.length && pick('contraire').length) c.error = `fichiers d’un autre numéro (${pick('contraire').slice(0, 4).map(f => f.name).join(', ')}) : préciser la colonne « Fichiers » s’il s’agit du même prélèvement`;
+      else if (pick('début').length && c.reads.length) c.warnings.push(`fichier(s) au numéro incomplet non pris en compte : ${pick('début').slice(0, 4).map(f => f.name).join(', ')}`);
+    }
+    if (!c.gene) {
+      const found = [...genes].filter(g => c.reads.some(f => namesGene(f, g)));
+      if (found.length === 1) c.gene = found[0];
+    }
+    c.reads.forEach(f => used.add(f));
+    if (!c.error && !c.reads.length) c.error = `aucun fichier .ab1 ne porte « ${c.id.slice(0, PREFIX)} »${c.gene ? ` pour ${c.gene}` : ''}`;
+    if (!c.error && !c.gene) c.error = 'gène inconnu : remplir la colonne « Gene »';
+    if (c.reads.length === 1) c.warnings.push('une seule lecture');
+    if (c.reads.length > 2) c.warnings.push(`${c.reads.length} fichiers : vérifier l’association`);
+  }
+  return files.filter(f => !used.has(f));
+}

@@ -1,0 +1,268 @@
+// Page d'évaluation : choix du dossier et du tableau, vérification du lot, exécution, résultats.
+
+import { NAME, releaseLabel } from '../../src/version.js';
+import { readTable } from './table.js';
+import { casesOf, matchFiles, markDuplicates } from './lot.js';
+import { referenceProvider, prepareCase, throttleNcbi, evaluateLot, captures } from './run.js';
+import { targetedScore, blindScore, byType, decoyScore, extraCalls, isDiscordant } from './score.js';
+
+throttleNcbi();
+const $ = id => document.getElementById(id);
+const GENES = ['BRCA1', 'BRCA2', 'PALB2', 'RAD51C', 'RAD51D', 'PTEN', 'CDH1', 'MSH2', 'MSH6', 'MLH1'];
+const lot = { files: [], genbank: [], table: null, cases: [], results: [], stop: false, running: false, date: null };
+
+function el(tag, props = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) { if (k === 'class') node.className = v; else if (k in node) node[k] = v; else node.setAttribute(k, v); }
+  for (const c of children.flat()) if (c !== null && c !== undefined && c !== '') node.append(c instanceof Node ? c : String(c));
+  return node;
+}
+const tag = (text, kind) => el('span', { class: `tag ${kind}` }, text);
+function status(id, text, error = false) { const n = $(id); n.hidden = false; n.textContent = text; n.classList.toggle('error', error); }
+function table(head, rows) {
+  return el('div', { class: 'scroll' }, el('table', {},
+    el('thead', {}, el('tr', {}, head.map(h => el('th', {}, h)))),
+    el('tbody', {}, rows.map(r => (r instanceof Node ? r : el('tr', {}, r.map(x => el('td', {}, x))))))));
+}
+const nb = n => n.toLocaleString('fr-FR');
+const plural = (n, one, many = one + 's') => `${nb(n)} ${n > 1 ? many : one}`;
+
+$('engine').textContent = `Moteur : ${NAME} ${releaseLabel()}, paramètres par défaut`;
+
+// --- Dossier et tableau -----------------------------------------------------------------------------
+
+const isTrace = name => /\.(ab1|abi)$/i.test(name) && !name.startsWith('._');
+const isGenbank = name => /\.(gb|gbk)$/i.test(name);
+
+/** Parcourt un dossier et ses sous-dossiers. Seuls les noms sont lus : un .ab1 n'est ouvert qu'à l'analyse. */
+async function walk(dir, path, out) {
+  for await (const entry of dir.values()) {
+    const p = `${path}/${entry.name}`;
+    if (entry.kind === 'directory') {
+      // Sous-dossier sans droit de lecture, fréquent sur un partage : signalé, sans arrêter la recherche.
+      try { await walk(entry, p, out); } catch (e) { out.denied.push(`${p} (${e.message})`); }
+    } else if (isTrace(entry.name)) {
+      out.traces.push({ name: entry.name, path: p, arrayBuffer: async () => (await entry.getFile()).arrayBuffer() });
+      if (out.traces.length % 200 === 0) status('folderStatus', `Recherche en cours : ${nb(out.traces.length)} fichiers .ab1…`);
+    } else if (isGenbank(entry.name)) out.genbank.push(entry);
+  }
+}
+
+function folderReady(name, out) {
+  lot.files = out.traces;
+  lot.genbank = out.genbank;
+  resetLot();
+  const lines = [`${name} : ${plural(out.traces.length, 'fichier .ab1 trouvé', 'fichiers .ab1 trouvés')}, sous-dossiers compris.`];
+  if (out.genbank.length) lines.push(`${plural(out.genbank.length, 'référence GenBank', 'références GenBank')} dans ce dossier : utilisée(s) à la place de NCBI pour leur gène.`);
+  for (const d of out.denied) lines.push(`⚠ Dossier non lu : ${d}`);
+  status('folderStatus', lines.join('\n'), !out.traces.length);
+}
+
+$('folder').addEventListener('click', async () => {
+  if (!window.showDirectoryPicker) return $('folderInput').click(); // Firefox, Safari
+  let dir;
+  try { dir = await window.showDirectoryPicker({ id: 'janus-lot', mode: 'read' }); } catch (e) {
+    if (e.name !== 'AbortError') status('folderStatus', `Dossier non ouvert : ${e.message}`, true);
+    return;
+  }
+  const out = { traces: [], genbank: [], denied: [] };
+  status('folderStatus', 'Recherche des fichiers .ab1…');
+  try { await walk(dir, dir.name, out); folderReady(dir.name, out); } catch (e) { status('folderStatus', `Dossier non lu : ${e.message}`, true); }
+});
+$('folderInput').addEventListener('change', e => {
+  const all = [...e.target.files];
+  if (all.length) folderReady(all[0].webkitRelativePath.split('/')[0], { traces: all.filter(f => isTrace(f.name)), genbank: all.filter(f => isGenbank(f.name)), denied: [] });
+});
+$('table').addEventListener('change', async e => {
+  lot.table = null;
+  resetLot();
+  if (!e.target.files[0]) return;
+  try {
+    lot.table = await readTable(e.target.files[0]);
+    status('tableStatus', plural(casesOf(lot.table).length, 'ligne lue', 'lignes lues') + '.');
+  } catch (err) { lot.table = null; status('tableStatus', `Tableau refusé : ${err.message}.`, true); }
+  updateButtons();
+});
+
+function resetLot() {
+  lot.cases = [];
+  lot.results = [];
+  $('checkResult').replaceChildren();
+  $('checkStatus').hidden = true;
+  $('step-results').hidden = true;
+  updateButtons();
+}
+function updateButtons() {
+  $('check').disabled = lot.running || !lot.files.length || !lot.table;
+  $('run').disabled = lot.running || !lot.cases.some(c => !c.error && !c.excluded);
+  for (const id of ['folder', 'table']) $(id).disabled = lot.running;
+}
+
+// --- Vérification -----------------------------------------------------------------------------------
+
+const EXPECTED = { présent: 'détecté', absent: 'non détecté', aucun: 'aucun variant' };
+
+$('check').addEventListener('click', async () => {
+  lot.running = true;
+  resetLot();
+  try {
+    const texts = [];
+    for (const g of lot.genbank) texts.push(await (g.getFile ? await g.getFile() : g).text());
+    const cases = casesOf(lot.table);
+    const unused = matchFiles(cases, lot.files, GENES);
+    const getReference = referenceProvider(texts);
+    for (const [i, c] of cases.entries()) await prepareCase(c, getReference, t => status('checkStatus', `Ligne ${i + 1} sur ${cases.length}. ${t}`));
+    markDuplicates(cases);
+    lot.cases = cases;
+    renderCheck(cases, unused);
+  } catch (e) { status('checkStatus', `Vérification interrompue : ${e.message}`, true); }
+  lot.running = false;
+  updateButtons();
+});
+
+function renderCheck(cases, unused) {
+  const bad = cases.filter(c => c.error), out = cases.filter(c => c.excluded && !c.error), ok = cases.filter(c => !c.error && !c.excluded);
+  const expected = k => ok.filter(c => c.expected === k).length;
+  status('checkStatus', [
+    `${plural(ok.length, 'cas prêt', 'cas prêts')} : ${expected('présent')} détecté(s), ${expected('absent')} non détecté(s)${expected('aucun') ? `, ${expected('aucun')} sans variant attendu` : ''}.`,
+    bad.length ? `⚠ ${plural(bad.length, 'ligne à corriger', 'lignes à corriger')}, non évaluée(s) en l’état.` : '',
+    out.length ? `${plural(out.length, 'ligne écartée', 'lignes écartées')} du calcul : statut autre que détecté ou non détecté, événement de plusieurs exons, ou doublon.` : '',
+    ...new Set(ok.map(c => c.version?.note).filter(Boolean)),
+  ].filter(Boolean).join('\n'));
+  const rank = c => (c.error ? 0 : c.warnings?.length ? 1 : c.excluded ? 3 : 2);
+  $('checkResult').replaceChildren(
+    table(['Ligne', 'Prélèvement', 'Gène', 'Mutation', 'Attendu', 'Fichiers', 'Contrôle'], cases.slice().sort((a, b) => rank(a) - rank(b) || a.line - b.line).map(c => [
+      c.line, c.id, c.gene, el('span', { class: 'mono' }, c.name || c.mutation || c.raw || '—'), EXPECTED[c.expected] ?? '—',
+      el('span', { class: 'files' }, (c.reads || []).map(f => f.name).join('\n') || '—'),
+      c.error ? [tag('à corriger', 'bad'), el('div', { class: 'note' }, c.error)]
+        : c.excluded ? [tag('écarté', ''), el('div', { class: 'note' }, c.excluded)]
+          : c.warnings.length ? [tag('à vérifier', 'warn'), ...c.warnings.map(w => el('div', { class: 'note' }, w))] : tag('prêt', 'ok')])),
+    unused.length ? el('details', {}, el('summary', {}, `${plural(unused.length, 'fichier .ab1 non associé', 'fichiers .ab1 non associés')} à une ligne du tableau`),
+      el('p', { class: 'files' }, unused.slice(0, 300).map(f => f.path || f.webkitRelativePath || f.name).join('\n'), unused.length > 300 ? `\n… et ${nb(unused.length - 300)} autres` : '')) : '');
+}
+
+// --- Exécution --------------------------------------------------------------------------------------
+
+$('run').addEventListener('click', async () => {
+  lot.running = true;
+  lot.stop = false;
+  updateButtons();
+  $('stop').hidden = $('progress').hidden = false;
+  $('step-results').hidden = true;
+  const start = Date.now();
+  lot.results = await evaluateLot(lot.cases, {
+    stopped: () => lot.stop,
+    onProgress: (i, n, c) => {
+      $('progress').max = n;
+      $('progress').value = i;
+      const left = i ? Math.ceil((Date.now() - start) / i * (n - i) / 60000) : null;
+      status('runStatus', `Cas ${i + 1} sur ${n} : ${c.id}${left !== null ? ` · environ ${left} min restante(s)` : ''}`);
+    },
+  });
+  lot.running = false;
+  lot.date = new Date();
+  $('stop').hidden = $('progress').hidden = true;
+  status('runStatus', `${lot.stop ? 'Arrêté : ' : 'Terminé : '}${plural(lot.results.length, 'cas évalué', 'cas évalués')}.`);
+  updateButtons();
+  renderResults();
+});
+$('stop').addEventListener('click', () => { lot.stop = true; });
+
+// --- Résultats --------------------------------------------------------------------------------------
+
+const pct = x => `${(100 * x).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} %`;
+const rate = w => (w ? [el('b', {}, pct(w.p)), ` (${w.k}/${w.n})`] : '—');
+const interval = w => (w ? `${pct(w.lo)} à ${pct(w.hi)}` : '—');
+const TARGETED = { VP: ['trouvé, attendu', 'ok'], VN: ['non trouvé, attendu', 'ok'], FN: ['faux négatif', 'bad'], FP: ['faux positif', 'bad'], NC: ['non concluant', 'warn'] };
+const BLIND = { confirmé: ['trouvé, confirmé F/R', 'ok'], 'à confirmer': ['trouvé sur un seul brin', 'warn'], 'autre nom': ['indel nommé autrement', 'bad'], manqué: ['non trouvé', 'bad'],
+  'sans appel': ['aucun appel', 'ok'], 'appel en trop': ['appel non attendu', 'bad'], 'autre appel': ['autre variant, à relire', 'warn'], NC: ['non concluant', 'warn'] };
+const label = (map, k) => (k ? tag(...map[k]) : '—');
+const readLines = r => el('span', { class: 'files' }, [...r.reads.map(x => `${x.name} (${x.strand === '+' ? 'F' : 'R'}, ${x.quality})${x.evidence ? ` : ${x.evidence}` : ''}`), ...r.failed.map(f => `${f.name} : ignoré, ${f.reason}`)].join('\n'));
+
+function renderResults() {
+  const R = lot.results;
+  $('step-results').hidden = !R.length;
+  if (!R.length) return;
+  const t = targetedScore(R), b = blindScore(R), d = decoyScore(R), types = byType(R);
+  const errors = lot.cases.filter(c => c.error), excluded = lot.cases.filter(c => c.excluded && !c.error);
+  const bad = R.filter(isDiscordant), extras = extraCalls(R);
+  const out = [];
+  out.push(el('p', { class: 'note' }, `${NAME} ${releaseLabel()}, paramètres par défaut · évaluation du ${lot.date.toLocaleDateString('fr-FR')} · ${plural(R.length, 'cas évalué', 'cas évalués')}, ${plural(errors.length, 'ligne à corriger', 'lignes à corriger')}, ${plural(excluded.length, 'ligne écartée', 'lignes écartées')}${lot.stop ? ' · évaluation arrêtée avant la fin' : ''}`));
+
+  out.push(el('h3', {}, 'Avec la mutation recherchée'),
+    table(['Indicateur', 'Résultat', 'Intervalle à 95 %', 'Calcul'], [
+      ['Sensibilité', rate(t.sensitivity), interval(t.sensitivity), `${t.vp} trouvés, ${t.fn} faux négatifs`],
+      ['Spécificité', rate(t.specificity), interval(t.specificity), `${t.vn} non trouvés, ${t.fp} faux positifs`],
+      ['Non concluants', rate(t.inconclusive), interval(t.inconclusive), `${t.ncPos} chez les détectés, ${t.ncNeg} chez les non détectés`],
+      ['Sensibilité, non concluants comptés comme échecs', rate(t.sensitivityAll), interval(t.sensitivityAll), 'lecture la plus sévère'],
+    ]));
+
+  out.push(el('h3', {}, 'Sans indiquer la mutation'),
+    table(['Indicateur', 'Résultat', 'Intervalle à 95 %', 'Calcul'], [
+      ['Mutation trouvée et bien nommée', rate(b.detection), interval(b.detection), `${b.confirmed} confirmées F/R, ${b.single} sur un seul brin, ${b.renamed} nommées autrement, ${b.missed} non trouvées, ${b.ncPos} positions non lues (hors calcul)`],
+      ['… dont confirmée sur les deux brins', rate(b.confirmedRate), interval(b.confirmedRate), 'retenue d’office dans le rapport'],
+      ['Négatifs sans aucun autre variant confirmé', rate(b.clean95), interval(b.clean95), `${b.clean} sans appel, ${b.other + b.extra} avec un autre variant à relire, ${b.ncNeg} non concluants (hors calcul)`],
+    ]),
+    el('p', { class: 'note' }, 'Un autre variant chez un cas négatif n’est pas forcément une erreur : « non détecté » ne porte que sur la mutation recherchée. Ce chiffre n’est donc pas une spécificité.'));
+
+  if (d.total) out.push(el('h3', {}, 'Contrôles croisés'),
+    el('p', {}, `Les mutations des autres prélèvements du même gène, recherchées là où elles ne sont pas attendues et où la position est lue : ${plural(d.total, 'recherche')}, ${d.absent} non trouvée(s), ${d.found} trouvée(s), ${d.nc} non concluante(s).`),
+    el('p', { class: 'note' }, 'À titre indicatif : ces recherches ne sont pas indépendantes et le statut réel n’a pas été vérifié. Elles ne comptent pas dans la spécificité.'),
+    d.found ? table(['Prélèvement', 'Gène', 'Mutation trouvée'], R.flatMap(r => r.decoys.filter(x => x.outcome === 'trouvé').map(x => [r.id, r.gene, el('span', { class: 'mono' }, x.name)]))) : '');
+
+  if (types.length) out.push(el('h3', {}, 'Par type de variant'),
+    table(['Type', 'Cas', 'Sensibilité, mutation recherchée', 'Intervalle à 95 %', 'Non concluants', 'Trouvée sans l’indiquer'], types.map(x =>
+      [x.label, x.n, rate(x.targeted.sensitivity), interval(x.targeted.sensitivity), x.targeted.ncPos, rate(x.blind.detection)])));
+
+  out.push(el('h3', {}, `Discordances et cas non concluants (${bad.length})`));
+  if (!bad.length) out.push(el('p', {}, 'Aucune.'));
+  for (const r of bad) {
+    const pics = el('div', { class: 'proof' });
+    const box = el('details', { class: 'case' },
+      el('summary', {}, `${r.id} · ${r.gene} `, el('span', { class: 'mono' }, r.mutation || 'aucun variant attendu'), ` · attendu : ${EXPECTED[r.expected]} `, r.targeted ? label(TARGETED, r.targeted) : '', ' ', label(BLIND, r.blind)),
+      r.reason ? el('p', {}, `Motif donné par ${NAME} : ${r.reason}.`) : '',
+      r.called ? el('p', {}, 'Appelé : ', el('span', { class: 'mono' }, r.called), ` (${r.genotype}, ${r.status}${r.fractions ? `, ${r.fractions}` : ''})`) : '',
+      r.extras.length ? el('p', {}, 'Autres appels : ', r.extras.map(x => `${x.name} (${x.status})`).join(', ')) : '',
+      readLines(r), pics);
+    box.addEventListener('toggle', async () => {
+      if (!box.open || pics.childNodes.length) return;
+      pics.append(el('p', { class: 'note' }, 'Chromatogrammes en préparation…'));
+      await new Promise(x => setTimeout(x, 20));
+      try {
+        const list = await captures(r.case);
+        pics.replaceChildren(...(list.length ? list.map(x => el('figure', {}, el('figcaption', {}, x.text), el('img', { src: x.src, alt: x.text }))) : [el('p', { class: 'note' }, 'Aucune capture : position non lue.')]));
+      } catch (e) { pics.replaceChildren(el('p', { class: 'note' }, `Capture impossible : ${e.message}`)); }
+    });
+    out.push(box);
+  }
+
+  if (extras.length) out.push(el('h3', {}, 'Autres variants appelés'),
+    el('p', { class: 'note' }, 'Un variant revu dans plusieurs prélèvements est souvent un polymorphisme. Les autres sont à relire.'),
+    table(['Gène', 'Variant', 'Prélèvements', 'Détail'], extras.map(x => [x.gene, el('span', { class: 'mono' }, x.name), new Set(x.cases.map(c => c.id)).size, x.cases.map(c => `${c.id} (${c.genotype}, ${c.status})`).join(', ')])));
+
+  out.push(el('h3', {}, 'Tous les cas'),
+    table(['Ligne', 'Prélèvement', 'Gène', 'Mutation', 'Attendu', 'Mutation recherchée', 'Sans l’indiquer', 'Lectures'], R.map(r =>
+      [r.line, r.id, r.gene, el('span', { class: 'mono' }, r.mutation || '—'), EXPECTED[r.expected], label(TARGETED, r.targeted), label(BLIND, r.blind), readLines(r)])));
+  if (errors.length || excluded.length) out.push(el('h3', {}, 'Lignes non évaluées'),
+    table(['Ligne', 'Prélèvement', 'Gène', 'Mutation', 'Raison'], [...errors, ...excluded].map(c => [c.line, c.id, c.gene, el('span', { class: 'mono' }, c.raw), `${c.error ? 'à corriger' : 'écartée'} : ${c.error || c.excluded}`])));
+  $('results').replaceChildren(...out.filter(x => x !== ''));
+  $('step-results').scrollIntoView({ behavior: 'smooth' });
+}
+
+// --- Export -----------------------------------------------------------------------------------------
+
+function csv(rows) {
+  // Une cellule commençant par = + - @ serait lue comme une formule par Excel.
+  const cell = x => { const s = String(x ?? ''); return `"${(/^[=+\-@]/.test(s) ? `'${s}` : s).replace(/"/g, '""')}"`; };
+  return '\uFEFF' + rows.map(r => r.map(cell).join(';')).join('\r\n');
+}
+$('export').addEventListener('click', () => {
+  const head = ['ligne', 'prelevement', 'gene', 'transcrit', 'mutation', 'type', 'attendu', 'mutation_recherchee', 'sans_l_indiquer', 'motif', 'appel', 'genotype', 'confirmation', 'fractions', 'autres_appels', 'lectures', 'version_janus'];
+  const rows = lot.results.map(r => [r.line, r.id, r.gene, r.transcript, r.mutation, r.type, EXPECTED[r.expected], r.targeted ? TARGETED[r.targeted][0] : '', BLIND[r.blind][0], r.reason, r.called, r.genotype, r.status, r.fractions,
+    r.extras.map(x => `${x.name} (${x.status})`).join(', '), [...r.reads.map(x => `${x.name} (${x.strand}, ${x.quality})${x.evidence ? ` : ${x.evidence}` : ''}`), ...r.failed.map(f => `${f.name} : ${f.reason}`)].join(' | '), releaseLabel()]);
+  for (const c of lot.cases.filter(x => x.error || x.excluded)) rows.push([c.line, c.id, c.gene, c.transcript, c.raw, '', EXPECTED[c.expected] ?? '', 'non évalué', 'non évalué', c.error || c.excluded, '', '', '', '', '', '', releaseLabel()]);
+  const url = URL.createObjectURL(new Blob([csv([head, ...rows])], { type: 'text/csv;charset=utf-8' }));
+  el('a', { href: url, download: 'evaluation_janus.csv' }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+});
+$('print').addEventListener('click', () => window.print());

@@ -1,0 +1,133 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join, basename } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { appLogicSource } from '../extract.js';
+import { parseDelimited, readTable } from '../src/table.js';
+import { cleanMutation, cleanGene, casesOf, linkOf, matchFiles, markDuplicates } from '../src/lot.js';
+import { referenceProvider, prepareCase, evaluateLot } from '../src/run.js';
+import { wilson, targetedScore, blindScore } from '../src/score.js';
+
+const at = p => fileURLToPath(new URL(p, import.meta.url));
+const read = p => readFileSync(at(p), 'utf8');
+const HEAD = 'N° prelevement;Gene;Mutation;Statut detection';
+const fake = (name, folder = 'lot') => ({ name, path: `${folder}/${name}` });
+
+test('verdicts repris de la version courante de JANUS', () => {
+  assert.equal(read('../src/app-logic.gen.js'), appLogicSource(read('../../src/app.js')), 'relancer node evaluation/build.js');
+  // Étapes du bouton « Analyser » reproduites dans run.js, et réglages par défaut du moteur.
+  const app = read('../../src/app.js');
+  assert.ok(app.includes("state.merged = mergeCalls(results.filter(r => r.quality.verdict !== 'illisible'), state.ref);"));
+  for (const x of ["key: 'ratio', def: 0.25", "key: 'minSignal', def: 0.08", "key: 'snrMin', def: 4"]) assert.ok(app.includes(x), x);
+});
+
+test('colonnes Gene et Mutation du laboratoire', () => {
+  assert.deepEqual(cleanGene('X1 (NM_1.3  )'), { gene: 'X1', transcript: 'NM_1.3' });
+  const text = s => cleanMutation(s).text;
+  assert.equal(text('GEC c.123dupA p.(Val42Glyfs*6)'), 'c.123dupA');
+  assert.equal(text('GEC c.456G>A p.(Val99Glyfs*4) r.300_456del'), 'c.456G>A');
+  assert.equal(text('GEC c.789delA'), 'c.789delA');
+  assert.equal(text('NM_000059.4:c.1813dup'), 'c.1813dup');
+  assert.equal(text('1813dup'), 'c.1813dup');
+  assert.equal(cleanMutation('GEC c.123dupA').gene, '');
+  assert.equal(cleanMutation('GEC MSH2 Del ex2-3_complexe').gene, 'MSH2');
+  assert.ok(cleanMutation('GEC Del ex2-3 c.20-?_90+?del p.?').outOfScope);
+});
+
+test('statuts, lignes écartées et lignes à corriger', () => {
+  const [a, b, c, d, e, f, g] = casesOf(parseDelimited([HEAD, 'AB123-01;X1;c.5del;Detecte', 'AB124-01;X1;c.5del;NonDetecte', 'AB125-01;X1;c.5del;NonTeste',
+    'AB126-01;X1;GEC MSH2 c.5del;Detecte', 'AB127-01;X1;c.5del;', 'AB128-01;X1;;Detecte', 'AB129-01;X1;négatif;'].join('\n')));
+  assert.deepEqual([a, b, g].map(x => [x.expected, x.error, x.excluded]), [['présent', null, null], ['absent', null, null], ['aucun', null, null]]);
+  assert.equal(c.excluded, 'non testé');
+  assert.match(d.error, /cite MSH2/);
+  assert.equal(e.excluded, 'statut absent');
+  assert.match(f.error, /mutation absente/);
+});
+
+test('doublons du tableau brut', () => {
+  const v = { pos: 4, del: 'A', ins: '' };
+  const make = (line, expected, extra = {}) => ({ line, id: 'AB123-01', gene: 'X1', expected, variant: v, error: null, excluded: null, ...extra });
+  const same = [make(2, 'présent'), make(3, 'présent'), make(4, 'absent', { excluded: 'non testé' }), make(5, 'présent', { gene: 'X2' })];
+  markDuplicates(same);
+  assert.deepEqual(same.map(c => c.excluded), [null, 'doublon de la ligne 2', 'non testé', null]);
+  const opposite = [make(2, 'présent'), make(3, 'absent')];
+  markDuplicates(opposite);
+  assert.ok(opposite.every(c => /contradictoires.*2, 3/.test(c.error)));
+});
+
+test('association des fichiers par le numéro de prélèvement', () => {
+  assert.equal(linkOf('AB123-03-001', 'msh2_ab123-03-001_30h_c-3-f'), 'complet');
+  assert.equal(linkOf('AB123-03-001', 'msh2_ab123_30h_f'), 'début');
+  assert.equal(linkOf('AB123-03-001', 'msh2_ab123-01-001_30h'), 'contraire');
+  assert.equal(linkOf('AB123-03', 'ab123-03-001_f'), 'complet');
+  assert.equal(linkOf('AB123-03', 'ab1234-03_f'), null);
+  assert.equal(linkOf('AB123-03', 'xab123-03_f'), null);
+  const match = (ids, names) => { const cs = casesOf(parseDelimited([HEAD, ...ids.map(i => `${i};X1;c.5del;Detecte`)].join('\n'))); const unused = matchFiles(cs, names.map(n => fake(n)), ['X2']); return [cs, unused]; };
+  let [[a], unused] = match(['AB123-03'], ['X1_AB123_F.ab1', 'X1_AB123_R.ab1', 'X2_AB123_F.ab1', 'X1_AB999_F.ab1']);
+  assert.deepEqual([a.reads.map(f => f.name), unused.length], [['X1_AB123_F.ab1', 'X1_AB123_R.ab1'], 2]);
+  // Début commun à deux prélèvements, ou suite contradictoire : signalé, jamais deviné.
+  let [two] = match(['AB123-01', 'AB123-02'], ['X1_AB123_F.ab1']);
+  assert.ok(two.every(c => /commun à/.test(c.error)));
+  [two] = match(['AB123-01', 'AB123-02'], ['X1_AB123-01_F.ab1', 'X1_AB123-02_F.ab1']);
+  assert.deepEqual(two.map(c => c.reads.map(f => f.name)), [['X1_AB123-01_F.ab1'], ['X1_AB123-02_F.ab1']]);
+  [[a]] = match(['AB123-03'], ['X1_AB123-01_F.ab1']);
+  assert.match(a.error, /autre numéro/);
+});
+
+test('tableau : CSV cité, Windows-1252, classeur Excel', async () => {
+  assert.deepEqual(parseDelimited('a;b\n"x;1";"dit ""y"""\r\n'), [['a', 'b'], ['x;1', 'dit "y"']]);
+  const file = (name, buffer) => ({ name, arrayBuffer: async () => buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.length) });
+  assert.deepEqual((await readTable(file('t.csv', Buffer.from('gène;c\n1;2', 'latin1'))))[0], ['gène', 'c']);
+  const rows = await readTable(file('t.xlsx', readFileSync(at('tableau.xlsx'))));
+  assert.deepEqual(rows[0], ['N° prelevement', 'Gene', 'Mutation', 'Statut detection']);
+  assert.deepEqual(rows[1], ['AB123-01', 'X1 (NM_1.1)', 'c.5G>A & c.7del', 'Detecte']);
+  assert.deepEqual(rows[3], ['42', '', '', 'NonDetecte'], 'ligne vide et cellules vides conservées');
+});
+
+test('intervalle de Wilson', () => {
+  const w = wilson(48, 50); // valeurs de référence : 0,865 à 0,989
+  assert.ok(Math.abs(w.lo - 0.8654) < 5e-4 && Math.abs(w.hi - 0.9890) < 5e-4);
+  assert.equal(wilson(0, 0), null);
+  assert.equal(wilson(10, 10).hi, 1);
+});
+
+test('lot fictif complet', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'janus-lot-'));
+  t.after(() => rmSync(dir, { recursive: true }));
+  execFileSync(process.execPath, [at('../make-demo-lot.js'), dir]);
+  const files = readdirSync(dir, { recursive: true }).filter(p => p.endsWith('.ab1'))
+    .map(p => ({ name: basename(p), path: p, arrayBuffer: async () => { const b = readFileSync(join(dir, p)); return b.buffer.slice(b.byteOffset, b.byteOffset + b.length); } }));
+  const csv = readFileSync(join(dir, 'tableau.csv'));
+  const cases = casesOf(await readTable({ name: 'tableau.csv', arrayBuffer: async () => csv.buffer.slice(csv.byteOffset, csv.byteOffset + csv.length) }));
+  const unused = matchFiles(cases, files);
+  assert.deepEqual([...new Set(unused.map(f => f.name.slice(10, 15)))].sort(), ['CC304', 'CC308', 'ZZ999']);
+  const getRef = referenceProvider([readFileSync(join(dir, 'NG_DEMO.gb'), 'utf8')]);
+  for (const c of cases) await prepareCase(c, getRef);
+  const by = id => cases.find(c => c.id === id);
+  markDuplicates(cases);
+  assert.equal(cases.at(-1).excluded, 'doublon de la ligne 2');
+  assert.match(by('CC305-01').excluded, /réarrangement/);
+  assert.match(by('CC306-01').excluded, /réarrangement/);
+  assert.match(by('CC307-01').error, /dépasse la fin/);
+  assert.match(by('CC308-01').error, /commun à/);
+  assert.match(by('CC309-01').error, /aucun fichier/);
+  assert.equal(cases.filter(c => c.error || c.excluded).length, 8);
+
+  const results = await evaluateLot(cases);
+  const r = id => results.find(x => x.id === id);
+  assert.equal(results.length, cases.length - 8);
+  for (const x of results.filter(x => /^AA/.test(x.id))) assert.deepEqual([x.targeted, x.blind], ['VP', 'confirmé'], `${x.id} ${x.mutation} ${x.called} ${x.reason}`);
+  for (const x of results.filter(x => /^BB/.test(x.id))) assert.equal(x.targeted, 'VN', x.id);
+  assert.equal(r('BB208-01').blind, 'autre appel');
+  assert.deepEqual([r('CC301-01').targeted, r('CC301-01').blind], ['VP', 'à confirmer']);
+  assert.deepEqual([r('CC302-01').targeted, r('CC302-01').blind], ['FN', 'manqué']);
+  assert.deepEqual([r('CC303-01').targeted, r('CC303-01').blind], ['NC', 'NC']);
+  assert.deepEqual([r('CC310-01').targeted, r('CC310-01').blind], [null, 'sans appel']);
+  const s = targetedScore(results);
+  assert.deepEqual([s.vp, s.fn, s.vn, s.fp, s.ncPos], [15, 1, 8, 0, 1]);
+  assert.deepEqual([blindScore(results).detection.k, blindScore(results).detection.n], [15, 16]);
+  assert.ok(results.every(x => x.decoys.every(d => d.outcome !== 'trouvé')));
+});

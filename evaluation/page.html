@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <!--CSP-->
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Évaluation de JANUS</title>
+  <style>/*STYLE*/</style>
+</head>
+<body>
+  <header class="eval"><div class="wrap"><p class="brand">Évaluation de JANUS</p><p class="note" id="engine"></p></div></header>
+  <main class="wrap">
+    <section class="card">
+      <h2><span class="num">1</span> Lot</h2>
+      <p class="note">Les séquences sont lues sur cet ordinateur et n’en sortent pas. Seul le nom des gènes et des transcrits est demandé à NCBI, pour charger les références.</p>
+      <div class="controls">
+        <button type="button" id="folder">Choisir le dossier des .ab1</button>
+        <input type="file" id="folderInput" webkitdirectory multiple hidden>
+      </div>
+      <p class="status" id="folderStatus" role="status" hidden></p>
+      <div class="controls"><label>Tableau des mutations (.xlsx ou .csv) <br><input type="file" id="table" accept=".xlsx,.csv,.tsv,.txt"></label></div>
+      <p class="status" id="tableStatus" role="status" hidden></p>
+      <details>
+        <summary>Colonnes du tableau</summary>
+        <p class="note"><b>N° prelevement</b> : ses 5 premiers caractères doivent figurer dans le nom des .ab1 ou de leur dossier. Si le nom porte la suite du numéro, elle est vérifiée.<br>
+          <b>Gene</b> : symbole, avec le transcrit entre parenthèses, par exemple BRCA2 (NM_000059.3).<br>
+          <b>Mutation</b> : seule la description c. est utilisée. Écrire « négatif » si aucun variant n’est attendu.<br>
+          <b>Statut detection</b> : Detecte ou NonDetecte. Toute autre valeur écarte la ligne.<br>
+          Facultatif, <b>Fichiers</b> : noms exacts des .ab1, séparés par une virgule, si le numéro ne suffit pas à les retrouver.<br>
+          Facultatif, <b>Autres variants</b> : variants connus du prélèvement, à ne pas compter comme inattendus.</p>
+      </details>
+    </section>
+    <section class="card">
+      <h2><span class="num">2</span> Vérification</h2>
+      <p class="note">Associe les fichiers aux lignes et contrôle chaque mutation sur sa référence, avant toute analyse.</p>
+      <div class="controls"><button type="button" id="check" disabled>Vérifier le lot</button></div>
+      <p class="status" id="checkStatus" role="status" hidden></p>
+      <div id="checkResult"></div>
+    </section>
+    <section class="card">
+      <h2><span class="num">3</span> Évaluation</h2>
+      <div class="controls"><button type="button" class="primary" id="run" disabled>Lancer l’évaluation</button><button type="button" class="ghost" id="stop" hidden>Arrêter</button></div>
+      <progress id="progress" aria-label="Avancement" hidden></progress>
+      <p class="status" id="runStatus" role="status" hidden></p>
+    </section>
+    <section class="card" id="step-results" hidden>
+      <h2><span class="num">4</span> Résultats</h2>
+      <div class="controls"><button type="button" id="export">Exporter le détail (CSV)</button><button type="button" class="ghost" id="print">Imprimer / PDF</button></div>
+      <div id="results"></div>
+    </section>
+  </main>
+  <footer>Outil d’évaluation, absent de la version en ligne de JANUS. JANUS © 2026, tous droits réservés.</footer>
+  <script>/*SCRIPT*/</script>
+</body>
+</html>
