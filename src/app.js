@@ -245,6 +245,7 @@ $('analyze').addEventListener('click', async () => {
   renderReads();
   renderVariants();
   renderTraceSelect();
+  report.images = new Map(); // captures de l'analyse précédente
   evaluateSought();
   resetReport();
   setStatus('readStatus', readSummary(), !results.length);
@@ -355,41 +356,85 @@ const READ_VERDICT = {
   'zone illisible': 'non informative à cette position (signal local illisible)',
 };
 
+/** Même chose en deux ou trois mots, pour le bandeau. */
+const READ_SHORT = {
+  direct: 'présent', modèle: 'présent', signal: 'à vérifier', absent: 'absent',
+  'non couverte': 'non lu', extrémité: 'non lisible', 'zone illisible': 'non lisible',
+};
+const isRead = x => ['direct', 'modèle', 'signal', 'absent'].includes(x.evidence);
+const strandName = r => (r.strand === '+' ? 'Forward' : 'Reverse');
+
+const ICONS = {
+  found: ['M24 4a20 20 0 1 0 0 40a20 20 0 1 0 0-40', 'M15 25l6.5 6.5L34 18'],
+  absent: ['M24 4a20 20 0 1 0 0 40a20 20 0 1 0 0-40', 'M15 24h18'],
+  unsure: ['M24 5L45 42H3Z', 'M24 19v11M24 36v.1'],
+};
+function verdictIcon(kind) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 48 48');
+  svg.setAttribute('aria-hidden', 'true');
+  for (const d of ICONS[kind]) {
+    const path = document.createElementNS(svg.namespaceURI, 'path');
+    path.setAttribute('d', d);
+    svg.append(path);
+  }
+  return svg;
+}
+
+/** Résultat du variant recherché : bandeau (verdict, une étiquette par lecture), puis la preuve (captures). */
 function renderSought() {
   const s = state.sought, box = $('soughtStatus');
   box.hidden = false;
   const v = s.variant;
   const name = `${v.names.c}${v.protein?.short ? ` ${v.protein.short}` : ''}`;
-  const status = !state.results.length ? tag('sera recherché à l’analyse', 'warn')
-    : s.found ? tag(`trouvé — ${s.found.status}`, s.found.status === 'confirmé F/R' ? 'ok' : 'warn')
-    : s.outcome === 'absent' ? tag(s.singleStrand ? 'non retrouvé — un seul brin' : 'non retrouvé', 'bad')
-    : tag('non concluant', 'warn');
-  box.className = 'sought-box' + (!state.results.length ? '' : s.found ? ' found' : ' absent');
-  const lines = [];
+  const notes = [];
   if (s.transcript && state.ref.transcript && s.transcript !== state.ref.transcript.id) {
-    lines.push(el('li', {}, `⚠ Saisi sur ${s.transcript}, interprété sur ${state.ref.transcript.id} : vérifier que la numérotation c. est la même.`));
+    notes.push(`⚠ Saisi sur ${s.transcript}, interprété sur ${state.ref.transcript.id} : vérifier que la numérotation c. est la même.`);
   }
-  if (s.found) {
-    const fr = s.found.reads.map(x => x.alleleFraction).filter(Number.isFinite).map(f => `${Math.round(100 * f)} %`).join(' / ');
-    lines.push(el('li', {}, `${s.found.genotype}${fr ? `, fraction ${fr}` : ''}`));
-    if (s.foundAs && (s.foundAs.length > 1 || s.foundAs[0].key !== s.variant.key)) {
-      lines.push(el('li', {}, `même allèle, décrit dans le tableau comme : ${s.foundAs.map(m => m.names.c || m.names.g).join(' + ')}`));
-    }
+  const noteList = () => (notes.length ? el('ul', {}, notes.map(n => el('li', {}, n))) : '');
+  if (!state.results.length) {
+    box.className = 'sought-box';
+    box.replaceChildren(
+      el('h3', {}, 'Variant recherché : ', el('span', { class: 'mono' }, name), v.location ? el('span', { class: 'note' }, `(${v.location})`) : null, tag('sera recherché à l’analyse', 'warn')),
+      noteList());
+    return;
   }
-  if (s.outcome === 'non concluant') lines.push(el('li', {}, el('b', {}, `On ne peut pas conclure à l’absence du variant : ${s.reason}.`)));
-  if (s.near) lines.push(el('li', {}, `≈ indel de même taille appelé à proximité : ${s.near.names.c || s.near.names.g} — vérifier s’il s’agit du même événement décrit autrement.`));
-  for (const x of s.reads) {
+  if (s.foundAs && (s.foundAs.length > 1 || s.foundAs[0].key !== v.key)) {
+    notes.push(`Même allèle, décrit dans le tableau comme : ${s.foundAs.map(m => m.names.c || m.names.g).join(' + ')}`);
+  }
+  if (s.near) notes.push(`≈ Indel de même taille appelé à proximité : ${s.near.names.c || s.near.names.g} — vérifier s’il s’agit du même événement décrit autrement.`);
+
+  const kind = s.found ? 'found' : s.outcome === 'absent' ? 'absent' : 'unsure';
+  const title = { found: 'Variant trouvé', absent: 'Variant non trouvé', unsure: 'Non concluant' }[kind];
+  const detail = s.found ? [s.found.genotype, s.found.status]
+    : [s.outcome !== 'absent' ? s.reason : s.singleStrand ? 'position lue sur un seul brin, à vérifier' : 'position lue sur les deux brins, aucun signal du variant'];
+  const chips = s.reads.map(x => {
+    const fraction = s.found?.reads.find(y => y.result === x.result)?.alleleFraction;
+    return el('span', {}, `${strandName(x.result)} : ${Number.isFinite(fraction) ? `${Math.round(100 * fraction)} %` : READ_SHORT[x.evidence]}`);
+  });
+  const captures = s.found ? variantCaptures(s.found) : [];
+  const proof = s.reads.map(x => {
     const go = el('button', { type: 'button', class: 'ghost' }, 'Voir');
+    go.setAttribute('aria-label', `Voir ${x.result.name} sur le chromatogramme`);
     go.addEventListener('click', () => {
       state.strandPref = x.result.strand;
       focusOn(v.pos + 1, { r: x.result, center: x.center });
       $('step-trace').scrollIntoView({ behavior: 'smooth', block: 'start' });
     });
-    lines.push(el('li', {}, `${x.result.name} (${x.result.strand === '+' ? 'Forward' : 'Reverse'}) : ${READ_VERDICT[x.evidence]}`, x.center !== null ? go : null));
-  }
+    const src = captures.find(c => c.result === x.result)?.src ?? (isRead(x) && x.center !== null ? soughtCapture(v, x) : null);
+    return el('figure', {},
+      el('figcaption', {}, el('span', {}, `${x.result.name} (${strandName(x.result)})`), el('b', {}, READ_VERDICT[x.evidence]), x.center !== null ? go : null),
+      src ? el('img', { src, alt: `Chromatogramme ${x.result.name} à la position ${v.names.c}` }) : el('div', { class: 'unread' }, 'Cette lecture ne permet pas de juger la position.'));
+  });
+  box.className = `sought-box verdict ${kind}`;
   box.replaceChildren(
-    el('h3', {}, 'Variant recherché : ', el('span', { class: 'mono' }, name), v.location ? el('span', { class: 'note' }, `(${v.location})`) : null, status),
-    lines.length ? el('ul', {}, lines) : '');
+    el('div', { class: 'banner' }, verdictIcon(kind),
+      el('div', {}, el('h3', {}, title), el('div', { class: 'name mono' }, name),
+        el('div', {}, [v.location, ...detail].filter(Boolean).join(' · '))),
+      el('div', { class: 'chips' }, chips)),
+    noteList(),
+    el('div', { class: 'proof' }, s.reads.some(isRead) ? proof
+      : el('div', { class: 'unread' }, `On ne peut pas conclure à l’absence du variant : ${s.reason}.`)));
 }
 
 $('sought').addEventListener('change', () => {
@@ -1059,7 +1104,6 @@ function el(tag, props = {}, ...children) {
 function resetReport() {
   report.choices = new Map(state.merged.map(v => [v.key, { checked: v.status === 'confirmé F/R' || (state.sought?.foundAs ?? [state.sought?.found]).includes(v), classId: '' }]));
   report.edited = false;
-  report.images = new Map();
   renderReportTable();
   updateConclusion();
   renderReportPreview();
@@ -1144,7 +1188,7 @@ function variantCenter(result, v, fallback = null) {
  * Capture pour chaque lecture qui soutient le variant (appel direct ou modélisation), centrée sur
  * l'altération de l'allèle muté, encadrée en rouge. À défaut de la localiser, on encadre la référence.
  */
-function variantFigures(v) {
+function variantCaptures(v) {
   const sources = [
     ...v.reads.map(x => ({ result: x.result, center: variantCenter(x.result, v, x.readBase - 1), how: 'appel direct' })),
     ...v.supportedBy.map(x => {
@@ -1166,15 +1210,32 @@ function variantFigures(v) {
       const ann = annotationsOf(result);
       report.images.set(key, snapshot(result.read, ann.map, marked, middle, { gaps: ann.gaps, context: contextFor(result), box: mut ?? { genome: alteredSpan(v) } }));
     }
+    return { result, how, mut, marked, src: report.images.get(key) };
+  });
+}
+
+/** Rapport : ces captures, avec le sens de lecture et leur légende. */
+function variantFigures(v) {
+  return variantCaptures(v).map(({ result, how, mut, marked, src }) => {
     const where = marked.length > 1 ? `bases ${marked[0] + 1} à ${marked.at(-1) + 1} surlignées` : `base ${marked[0] + 1} surlignée`;
     const boxed = !mut ? 'bases de référence concernées encadrées en rouge (altération non localisée sur l’allèle muté)'
       : `${mut.junction ? 'jonction de la délétion' : 'altération'} encadrée en rouge sur ${mut.rows.length > 1 ? 'les deux allèles' : 'l’allèle muté'}`;
     const pos = state.ref.mapper ? `c.${state.ref.mapper.c(v.pos + 1)}` : `g.${v.pos + 1}`;
     return el('figure', {},
       directionBadge(result),
-      el('img', { src: report.images.get(key), alt: `Chromatogramme ${result.name} autour de ${pos}` }),
+      el('img', { src, alt: `Chromatogramme ${result.name} autour de ${pos}` }),
       el('figcaption', {}, `${result.name} (${result.strand === '+' ? 'Forward' : 'Reverse'}, ${how}) — ${where}, ${boxed} ; lignes : lecture, génome, allèle 1, allèle 2 (sens de lecture).`));
   });
+}
+
+/** Capture d'une lecture à la position du variant recherché, bases de référence concernées encadrées. */
+function soughtCapture(v, x) {
+  const key = `recherche|${v.key}|${x.result.name}`;
+  if (!report.images.has(key)) {
+    const ann = annotationsOf(x.result);
+    report.images.set(key, snapshot(x.result.read, ann.map, [x.center], x.center, { gaps: ann.gaps, context: contextFor(x.result), box: { genome: alteredSpan(v) } }));
+  }
+  return report.images.get(key);
 }
 
 /**
@@ -1191,14 +1252,9 @@ function soughtSection() {
   if (s.found) return out; // ses captures figurent avec les variants retenus
   for (const x of s.reads) {
     if (x.center === null) continue;
-    const key = `recherche|${v.key}|${x.result.name}`;
-    if (!report.images.has(key)) {
-      const ann = annotationsOf(x.result);
-      report.images.set(key, snapshot(x.result.read, ann.map, [x.center], x.center, { gaps: ann.gaps, context: contextFor(x.result), box: { genome: alteredSpan(v) } }));
-    }
     out.push(el('figure', {},
       directionBadge(x.result),
-      el('img', { src: report.images.get(key), alt: `Chromatogramme ${x.result.name} à la position ${v.names.c}` }),
+      el('img', { src: soughtCapture(v, x), alt: `Chromatogramme ${x.result.name} à la position ${v.names.c}` }),
       el('figcaption', {}, `${x.result.name} (${x.result.strand === '+' ? 'Forward' : 'Reverse'}) — position du variant recherché surlignée, bases de référence concernées encadrées en rouge : ${READ_VERDICT[x.evidence]}.`)));
   }
   return out;
