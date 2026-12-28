@@ -53,6 +53,7 @@ row('CC307-01', 'GEC c.7001_7002delAA p.(Asn2334Hisfs*2)', 'Detecte'); reads('pl
 row('CC308-01', `GEC ${name(snv(2150))}`, 'Detecte'); row('CC308-02', `GEC ${name(snv(2210))}`, 'NonDetecte'); reads('plaque_4', 'CC308', snv(2150)); // numéro ambigu
 row('CC309-01', `GEC ${name(snv(2150))}`, 'Detecte'); // aucun fichier
 row('CC310-01', 'négatif', ''); reads('plaque_4', 'CC310-01', null);
+row('CC311-01', `GEC ${name(snv(2300))}`, 'Detecte'); reads('plaque_4', 'CC311-01', snv(2300)); reads('plaque_5', 'CC311-01', null, { strands: 'F' }); // deux Forward contradictoires
 rows.push(rows[1]); // doublon exact
 reads('plaque_4', 'ZZ999-01', null); // fichier sans ligne
 writeFileSync(join(out, 'tableau.csv'), Buffer.from(rows.map(r => r.join(';')).join('\r\n'), 'latin1'));

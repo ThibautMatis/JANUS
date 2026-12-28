@@ -1,5 +1,9 @@
 // Indicateurs de l'évaluation, à partir du verdict de chaque cas.
 
+import { appLogic } from './app-logic.gen.js';
+
+const { READ_VERDICT } = appLogic({});
+
 /** Intervalle de confiance à 95 % d'une proportion (méthode de Wilson). */
 export function wilson(k, n) {
   if (!n) return null;
@@ -68,3 +72,16 @@ export function extraCalls(results) {
 }
 
 export const isDiscordant = r => ['FN', 'FP', 'NC'].includes(r.targeted) || ['autre nom', 'manqué', 'appel en trop', 'NC'].includes(r.blind);
+
+/**
+ * Brins dont deux lectures se contredisent sur la mutation recherchée : vue sur l'une, absente de l'autre alors
+ * que la position y est lue. JANUS les réunit, comme si on les lui donnait ensemble : son verdict est gardé, mais
+ * une lecture peut venir d'un autre prélèvement ou d'une PCR ratée.
+ */
+export function conflicts(r) {
+  const seen = [READ_VERDICT.direct, READ_VERDICT.modèle];
+  return ['+', '-'].filter(strand => {
+    const list = r.reads.filter(x => x.strand === strand).map(x => x.evidence);
+    return list.some(e => seen.includes(e)) && list.includes(READ_VERDICT.absent);
+  });
+}

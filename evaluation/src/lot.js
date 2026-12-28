@@ -171,6 +171,12 @@ export function linkOf(id, text) {
   return best;
 }
 
+/** Numéro porté par un nom de fichier après le début de `id`, si sa suite est plus longue que celle du tableau. */
+function numberIn(id, text) {
+  const { stem, numbers } = splitId(id), rest = text.match(new RegExp(`(?<![a-z0-9])${stem}((?:-\\d+(?![a-z0-9]))+)`))?.[1];
+  return rest && rest.split('-').length - 1 > numbers.length ? stem.toUpperCase() + rest : null;
+}
+
 /**
  * Remplit c.reads (fichiers du cas) et c.warnings ; renvoie les fichiers associés à aucun cas.
  * Une association douteuse n'est pas devinée : la ligne reçoit c.error et demande une colonne « Fichiers ».
@@ -210,10 +216,15 @@ export function matchFiles(cases, files, otherGenes = []) {
       c.reads = pick('complet');
       if (!c.reads.length && pick('début').length) {
         if (twins.length) c.error = `le nom des fichiers ne permet pas de distinguer ${[c.id, ...twins].join(' et ')} : préciser la colonne « Fichiers »`;
+        // D'autres numéros de même début existent dans le dossier, même absents du tableau.
+        else if (pick('contraire').length) c.error = `fichiers au numéro incomplet, alors que d’autres prélèvements « ${splitId(c.id).stem.toUpperCase()} » existent dans le dossier : préciser la colonne « Fichiers »`;
         else c.reads = pick('début');
       } else if (!c.reads.length && pick('contraire').length) c.error = `fichiers d’un autre numéro (${pick('contraire').slice(0, 4).map(f => f.name).join(', ')}) : préciser la colonne « Fichiers » s’il s’agit du même prélèvement`;
       else if (pick('début').length && c.reads.length) c.warnings.push(`fichier(s) au numéro incomplet non pris en compte : ${pick('début').slice(0, 4).map(f => f.name).join(', ')}`);
     }
+    // « AB123-03 » dans le tableau, « AB123-03-001 » et « AB123-03-002 » dans le dossier.
+    const numbers = new Set(c.files.length ? [] : c.reads.map(f => numberIn(c.id, baseName(f))).filter(Boolean));
+    if (numbers.size > 1) c.warnings.push(`fichiers de plusieurs prélèvements réunis : ${[...numbers].join(', ')}`);
     if (!c.gene) {
       const found = [...genes].filter(g => c.reads.some(f => namesGene(f, g)));
       if (found.length === 1) c.gene = found[0];

@@ -9,7 +9,7 @@ import { appLogicSource } from '../extract.js';
 import { parseDelimited, readTable } from '../src/table.js';
 import { cleanMutation, cleanGene, casesOf, linkOf, matchFiles, markDevelopment, markDuplicates } from '../src/lot.js';
 import { referenceProvider, prepareCase, evaluateLot } from '../src/run.js';
-import { wilson, targetedScore, blindScore } from '../src/score.js';
+import { wilson, targetedScore, blindScore, conflicts } from '../src/score.js';
 
 const at = p => fileURLToPath(new URL(p, import.meta.url));
 const read = p => readFileSync(at(p), 'utf8');
@@ -97,6 +97,14 @@ test('association des fichiers par le numéro de prélèvement', () => {
   assert.ok(two.every(c => /distinguer/.test(c.error)));
   [two] = match(['AB123-01', 'AB123-02'], ['X1_AB123-01_F.ab1', 'X1_AB123-02_F.ab1']);
   assert.deepEqual(two.map(c => c.reads.map(f => f.name)), [['X1_AB123-01_F.ab1'], ['X1_AB123-02_F.ab1']]);
+  // Numéro incomplet alors qu'un autre prélèvement de même début, absent du tableau, est dans le dossier.
+  [[a]] = match(['AB123-03'], ['X1_AB123_F.ab1', 'X1_AB123-01_F.ab1']);
+  assert.match(a.error, /numéro incomplet/);
+  // Fichiers des deux prélèvements : seuls ceux du bon numéro sont pris.
+  [[a]] = match(['AB123-03'], ['X1_AB123-03_F.ab1', 'X1_AB123-01_F.ab1', 'X1_AB123-01_R.ab1']);
+  assert.deepEqual([a.error, a.reads.map(f => f.name)], [null, ['X1_AB123-03_F.ab1']]);
+  [[a]] = match(['AB123-03'], ['X1_AB123-03-001_F.ab1', 'X1_AB123-03-002_R.ab1']);
+  assert.match(a.warnings.join(), /AB123-03-001, AB123-03-002/);
   [[a]] = match(['AB123-03'], ['X1_AB123-01_F.ab1']);
   assert.match(a.error, /autre numéro/);
 });
@@ -164,8 +172,9 @@ test('lot fictif complet', async t => {
   assert.deepEqual([r('CC302-01').targeted, r('CC302-01').blind], ['FN', 'manqué']);
   assert.deepEqual([r('CC303-01').targeted, r('CC303-01').blind], ['NC', 'NC']);
   assert.deepEqual([r('CC310-01').targeted, r('CC310-01').blind], [null, 'sans appel']);
+  assert.deepEqual(results.filter(x => conflicts(x).length).map(x => [x.id, conflicts(x)]), [['CC311-01', ['+']]]);
   const s = targetedScore(results);
-  assert.deepEqual([s.vp, s.fn, s.vn, s.fp, s.ncPos], [15, 1, 8, 0, 1]);
-  assert.deepEqual([blindScore(results).detection.k, blindScore(results).detection.n], [15, 16]);
+  assert.deepEqual([s.vp, s.fn, s.vn, s.fp, s.ncPos], [16, 1, 8, 0, 1]);
+  assert.deepEqual([blindScore(results).detection.k, blindScore(results).detection.n], [16, 17]);
   assert.ok(results.every(x => x.decoys.every(d => d.outcome !== 'trouvé')));
 });

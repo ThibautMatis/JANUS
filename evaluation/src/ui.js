@@ -5,7 +5,7 @@ import { readTable } from './table.js';
 import { casesOf, matchFiles, markDevelopment, markDuplicates } from './lot.js';
 import { referenceProvider, prepareCase, throttleNcbi, evaluateLot, captures } from './run.js';
 import { openJournal } from './journal.js';
-import { targetedScore, blindScore, byType, decoyScore, extraCalls, isDiscordant } from './score.js';
+import { targetedScore, blindScore, byType, decoyScore, extraCalls, isDiscordant, conflicts } from './score.js';
 
 throttleNcbi();
 const $ = id => document.getElementById(id);
@@ -274,6 +274,12 @@ function renderResults() {
     out.push(box);
   }
 
+  const mixed = R.filter(r => conflicts(r).length);
+  if (mixed.length) out.push(el('h3', {}, `Lectures contradictoires (${mixed.length})`),
+    el('p', { class: 'note' }, `Sur un même brin, une lecture montre la mutation et une autre ne la montre pas. Le verdict de ${NAME} est gardé, mais vérifiez que tous ces fichiers viennent du même prélèvement.`),
+    table(['Ligne', 'Prélèvement', 'Gène', 'Mutation', 'Attendu', 'Mutation recherchée', 'Lectures'], mixed.map(r =>
+      [r.line, r.id, r.gene, el('span', { class: 'mono' }, r.mutation), EXPECTED[r.expected], label(TARGETED, r.targeted), readLines(r)])));
+
   if (extras.length) out.push(el('h3', {}, 'Autres variants appelés'),
     el('p', { class: 'note' }, 'Un variant revu dans plusieurs prélèvements est souvent un polymorphisme. Les autres sont à relire.'),
     table(['Gène', 'Variant', 'Prélèvements', 'Détail'], extras.map(x => [x.gene, el('span', { class: 'mono' }, x.name), new Set(x.cases.map(c => c.id)).size, x.cases.map(c => `${c.id} (${c.genotype}, ${c.status})`).join(', ')])));
@@ -295,9 +301,9 @@ function csv(rows) {
   return '\uFEFF' + rows.map(r => r.map(cell).join(';')).join('\r\n');
 }
 $('export').addEventListener('click', () => {
-  const head = ['ligne', 'prelevement', 'gene', 'transcrit', 'mutation', 'type', 'attendu', 'mutation_recherchee', 'sans_l_indiquer', 'motif', 'appel', 'genotype', 'confirmation', 'fractions', 'autres_appels', 'lectures', 'version_janus'];
+  const head = ['ligne', 'prelevement', 'gene', 'transcrit', 'mutation', 'type', 'attendu', 'mutation_recherchee', 'sans_l_indiquer', 'motif', 'appel', 'genotype', 'confirmation', 'fractions', 'autres_appels', 'lectures', 'version_janus', 'lectures_contradictoires'];
   const rows = lot.results.map(r => [r.line, r.id, r.gene, r.transcript, r.mutation, r.type, EXPECTED[r.expected], r.targeted ? TARGETED[r.targeted][0] : '', BLIND[r.blind][0], r.reason, r.called, r.genotype, r.status, r.fractions,
-    r.extras.map(x => `${x.name} (${x.status})`).join(', '), [...r.reads.map(readText), ...r.failed.map(f => `lecture ignorée : ${withoutNames(f.reason)}`)].join(' | '), releaseLabel()]);
+    r.extras.map(x => `${x.name} (${x.status})`).join(', '), [...r.reads.map(readText), ...r.failed.map(f => `lecture ignorée : ${withoutNames(f.reason)}`)].join(' | '), releaseLabel(), conflicts(r).map(x => (x === '+' ? 'Forward' : 'Reverse')).join(', ')]);
   for (const c of lot.cases.filter(x => x.error || x.excluded)) rows.push([c.line, c.id, c.gene, c.transcript, c.raw, '', EXPECTED[c.expected] ?? '', 'non évalué', 'non évalué', withoutNames(c.error || c.excluded), '', '', '', '', '', '', releaseLabel()]);
   const url = URL.createObjectURL(new Blob([csv([head, ...rows])], { type: 'text/csv;charset=utf-8' }));
   el('a', { href: url, download: 'evaluation_janus.csv' }).click();
