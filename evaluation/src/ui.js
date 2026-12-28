@@ -2,7 +2,7 @@
 
 import { NAME, releaseLabel } from '../../src/version.js';
 import { readTable } from './table.js';
-import { casesOf, matchFiles, markDuplicates } from './lot.js';
+import { casesOf, matchFiles, markDevelopment, markDuplicates } from './lot.js';
 import { referenceProvider, prepareCase, throttleNcbi, evaluateLot, captures } from './run.js';
 import { targetedScore, blindScore, byType, decoyScore, extraCalls, isDiscordant } from './score.js';
 
@@ -86,6 +86,7 @@ $('folderInput').addEventListener('change', e => {
   const all = [...e.target.files];
   if (all.length) folderReady(all[0].webkitRelativePath.split('/')[0], { traces: all.filter(f => isTrace(f.name)), genbank: all.filter(f => isGenbank(f.name)), denied: [] });
 });
+$('development').addEventListener('change', () => resetLot());
 $('table').addEventListener('change', async e => {
   lot.table = null;
   resetLot();
@@ -108,7 +109,7 @@ function resetLot() {
 function updateButtons() {
   $('check').disabled = lot.running || !lot.files.length || !lot.table;
   $('run').disabled = lot.running || !lot.cases.some(c => !c.error && !c.excluded);
-  for (const id of ['folder', 'table']) $(id).disabled = lot.running;
+  for (const id of ['folder', 'table', 'development']) $(id).disabled = lot.running;
 }
 
 // --- Vérification -----------------------------------------------------------------------------------
@@ -125,6 +126,7 @@ $('check').addEventListener('click', async () => {
     const unused = matchFiles(cases, lot.files, GENES);
     const getReference = referenceProvider(texts);
     for (const [i, c] of cases.entries()) await prepareCase(c, getReference, t => status('checkStatus', `Ligne ${i + 1} sur ${cases.length}. ${t}`));
+    lot.unknown = markDevelopment(cases, $('development').value);
     markDuplicates(cases);
     lot.cases = cases;
     renderCheck(cases, unused);
@@ -139,7 +141,9 @@ function renderCheck(cases, unused) {
   status('checkStatus', [
     `${plural(ok.length, 'cas prêt', 'cas prêts')} : ${expected('présent')} détecté(s), ${expected('absent')} non détecté(s)${expected('aucun') ? `, ${expected('aucun')} sans variant attendu` : ''}.`,
     bad.length ? `⚠ ${plural(bad.length, 'ligne à corriger', 'lignes à corriger')}, non évaluée(s) en l’état.` : '',
-    out.length ? `${plural(out.length, 'ligne écartée', 'lignes écartées')} du calcul : statut autre que détecté ou non détecté, événement de plusieurs exons, ou doublon.` : '',
+    out.length ? `${plural(out.length, 'ligne écartée', 'lignes écartées')} du calcul : statut autre que détecté ou non détecté, événement de plusieurs exons, doublon, ou cas de mise au point.` : '',
+    out.some(c => c.development) ? `Dont ${plural(out.filter(c => /mise au point/.test(c.excluded)).length, 'cas ayant servi', 'cas ayant servi')} à la mise au point de JANUS.` : '',
+    lot.unknown.length ? `⚠ Cas de mise au point introuvables dans le tableau : ${lot.unknown.join(', ')}.` : '',
     ...new Set(ok.map(c => c.version?.note).filter(Boolean)),
   ].filter(Boolean).join('\n'));
   const rank = c => (c.error ? 0 : c.warnings?.length ? 1 : c.excluded ? 3 : 2);

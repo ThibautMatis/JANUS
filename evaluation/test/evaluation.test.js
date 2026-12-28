@@ -7,7 +7,7 @@ import { join, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { appLogicSource } from '../extract.js';
 import { parseDelimited, readTable } from '../src/table.js';
-import { cleanMutation, cleanGene, casesOf, linkOf, matchFiles, markDuplicates } from '../src/lot.js';
+import { cleanMutation, cleanGene, casesOf, linkOf, matchFiles, markDevelopment, markDuplicates } from '../src/lot.js';
 import { referenceProvider, prepareCase, evaluateLot } from '../src/run.js';
 import { wilson, targetedScore, blindScore } from '../src/score.js';
 
@@ -66,6 +66,15 @@ test('doublons du tableau brut', () => {
   markDuplicates(twice);
   assert.deepEqual(twice.map(c => c.excluded), [null, 'doublon de la ligne 2', null, null]);
   assert.deepEqual(twice.map(c => c.known), [['c.9A>G'], ['c.9A>G'], ['c.5del', 'c.5del'], []], 'autre mutation du même prélèvement connue');
+});
+
+test('cas ayant servi à la mise au point', () => {
+  const v = pos => ({ pos, del: 'A', ins: '' });
+  const make = (line, id, pos) => ({ line, id, gene: 'X1', expected: 'présent', variant: v(pos), mutation: `c.${pos}del`, known: [], error: null, excluded: null });
+  const list = [make(2, 'AB123-01', 4), make(3, 'AB123-01', 4), make(4, 'AB123-01', 9), make(5, 'AB124-01', 4), make(6, 'AB125-01', 4), make(7, 'AB126-01', 4)];
+  assert.deepEqual(markDevelopment(list, '3, 6-6\nab126-01 99'), ['99']);
+  markDuplicates(list);
+  assert.deepEqual(list.map(c => /mise au point/.test(c.excluded)), [true, true, false, false, true, true], 'le doublon d’un cas exclu l’est aussi');
 });
 
 test('association des fichiers par le numéro de prélèvement', () => {

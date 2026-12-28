@@ -94,8 +94,24 @@ const filesKey = c => (c.reads || []).map(f => pathOf(f)).sort().join('\n');
 export const sameSample = (a, b) => plain(a.id) === plain(b.id) || (filesKey(a) !== '' && filesKey(a) === filesKey(b));
 
 /**
+ * Cas ayant servi à mettre JANUS au point, donnés par numéro de ligne (« 12, 15-18 ») ou de prélèvement :
+ * marque c.development et renvoie les entrées qui ne correspondent à aucune ligne.
+ */
+export function markDevelopment(cases, text) {
+  const unknown = [];
+  for (const entry of text.split(/[\s,;]+/).filter(Boolean)) {
+    const range = entry.match(/^(\d+)(?:-(\d+))?$/);
+    const hits = cases.filter(c => (range ? c.line >= Number(range[1]) && c.line <= Number(range[2] ?? range[1]) : plain(c.id) === plain(entry)));
+    if (!hits.length) unknown.push(entry);
+    for (const c of hits) c.development = true;
+  }
+  return unknown;
+}
+
+/**
  * Rapproche les lignes d'un même prélèvement. À appeler après prepareCase.
  *  - même variant une fois normalisé : compté une fois ; si les statuts se contredisent, aucune ligne n'est évaluée ;
+ *  - une des lignes a servi à la mise au point (markDevelopment) : toutes celles de ce variant sont écartées ;
  *  - autre variant détecté : connu, à ne pas compter comme inattendu.
  */
 export function markDuplicates(cases) {
@@ -113,7 +129,8 @@ export function markDuplicates(cases) {
   for (const c of valid) {
     const group = siblings.get(c), same = group.filter(o => keyOf(o) === keyOf(c)).sort((a, b) => a.line - b.line);
     c.known.push(...group.filter(o => o.expected === 'présent' && o.variant && keyOf(o) !== keyOf(c)).map(o => o.mutation));
-    if (new Set(same.map(o => o.expected)).size > 1) c.error = `statuts contradictoires pour la même mutation : lignes ${same.map(o => o.line).join(', ')}`;
+    if (same.some(o => o.development)) c.excluded = 'a servi à la mise au point de JANUS';
+    else if (new Set(same.map(o => o.expected)).size > 1) c.error = `statuts contradictoires pour la même mutation : lignes ${same.map(o => o.line).join(', ')}`;
     else if (same[0] !== c) c.excluded = `doublon de la ligne ${same[0].line}`;
   }
 }

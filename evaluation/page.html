@@ -20,6 +20,8 @@
       <p class="status" id="folderStatus" role="status" hidden></p>
       <div class="controls"><label>Tableau des mutations (.xlsx ou .csv) <br><input type="file" id="table" accept=".xlsx,.csv,.tsv,.txt"></label></div>
       <p class="status" id="tableStatus" role="status" hidden></p>
+      <label>Cas ayant servi à la mise au point de JANUS, à exclure (facultatif)
+        <textarea id="development" rows="2" placeholder="Numéros de ligne du tableau ou de prélèvement : 12, 15-18, AB123-01"></textarea></label>
       <details>
         <summary>Colonnes du tableau</summary>
         <p class="note"><b>N° prelevement</b> : son début (AB123 pour AB123-03-001) doit figurer dans le nom des .ab1 ou de leur dossier. Si le nom porte la suite du numéro, elle est vérifiée.<br>
