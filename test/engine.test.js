@@ -348,3 +348,26 @@ test('délétion nette sur une lecture, pics mal segmentés sur l’autre (cas B
   }
   assert.ok(misread >= 3, `la Forward seule doit reproduire la fausse delins (${misread}/6)`);
 });
+
+test('substitution isolée en zone propre, début de lecture brouillé (cas CDH1 c.759C>T) : appelée quand même', () => {
+  // Pics parasites plus hauts que le signal sur les 40 premières bases : la part de l'allèle 2 estimée sur
+  // toute la lecture est fausse, et ne doit pas faire écarter un double pic net 200 bases plus loin.
+  const p = 2330, ref = REF.seq[p - 1], alt = { A: 'G', G: 'A', C: 'T', T: 'C' }[ref];
+  const wt = amplicon(), mut = amplicon([{ g: p, del: 1, ins: alt }]);
+  for (let seed = 1; seed <= 6; seed++) {
+    const reads = [[wt, mut], [revcomp(wt), revcomp(mut)]].map((x, k) => {
+      const r = simulate(x.map(s => s.slice(100)), [0.65, 0.35], { seed: seed * 2 + k, length: 600, heightVar: 0.1 });
+      const rand = rng(seed * 100 + k);
+      for (let i = 0; i < 40; i++) {
+        if (rand() < 0.3) continue;
+        const b = 'ACGT'[Math.floor(rand() * 4)], at = r.positions[i], height = 5000 + 3000 * rand();
+        for (let q = Math.max(0, at - 10); q <= at + 10; q++) r.traces[b][q] += height * Math.exp(-((q - at) ** 2) / 13.5);
+      }
+      r.name = 'FR'[k];
+      return r;
+    });
+    const merged = mergeCalls(reads.map(r => analyzeRead(r, REF)));
+    const hit = merged.find(m => m.pos === p - 1 && m.ins === alt);
+    assert.equal(hit?.status, 'confirmé F/R', `graine ${seed}`);
+  }
+});
