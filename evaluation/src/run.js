@@ -200,6 +200,46 @@ export async function evaluateCase(c, others = []) {
   return r;
 }
 
+const digest = async buffer => [...new Uint8Array(await crypto.subtle.digest('SHA-256', buffer))].map(b => b.toString(16).padStart(2, '0')).join('');
+
+/** Signal mesuré par le moteur en face d'une substitution : base lue, part de chaque base, seuil d'appel. */
+function measure(result, v) {
+  const col = result.cols.find(x => x.t !== null && x.q !== null && result.winStart + x.t === v.pos);
+  if (!col) return 'position non lue';
+  const x = result.profile[col.q], part = b => Math.round(100 * x.h['ACGT'.indexOf(b)] / Math.max(1, x.h.reduce((a, b) => a + b, 0)));
+  const near = result.profile.slice(Math.max(0, col.q - 10), col.q + 11).map(y => y.h.slice().sort((a, b) => b - a)[2]).sort((a, b) => a - b);
+  const noise = near[Math.floor(near.length / 2)] || 0, weak = Math.min(x.h['ACGT'.indexOf(v.del)], x.h['ACGT'.indexOf(v.ins)]);
+  return `base ${x.index + 1}, ${v.del} ${part(v.del)} %, ${v.ins} ${part(v.ins)} %, plus petit pic / bruit ${noise ? (weak / noise).toFixed(1).replace('.', ',') : 'sans bruit'}, allèles ${col.a1}/${col.a2}`;
+}
+
+/**
+ * Contrôle d'un verdict contesté : compare les fichiers du cas à ceux que l'utilisateur a ouverts dans JANUS, par
+ * leur contenu, puis analyse chacun seul et les réunit. Renvoie des lignes de texte sans aucun nom de fichier.
+ */
+export async function compareFiles(c, files) {
+  const load = async (file, label) => { const buffer = await file.arrayBuffer(); return { label, hash: await digest(buffer), file: { name: label, arrayBuffer: async () => buffer.slice(0) } }; };
+  const own = [], chosen = [];
+  for (const [i, f] of c.reads.entries()) own.push(await load(f, `évaluation ${i + 1}`));
+  for (const [i, f] of files.entries()) chosen.push(await load(f, `choisi ${i + 1}`));
+  const lines = [`${c.gene} ${c.name}, ${c.ref.transcript.id}`];
+  const describe = async (list, title) => {
+    const { state, app } = await analyse({ ...c, reads: list.map(x => x.file) });
+    if (!state.results.length) return lines.push(`${title} : lecture ignorée (${state.failed[0]?.reason})`);
+    const s = app.seek(c.mutation);
+    lines.push(`${title} : ${s.found ? `trouvé (${s.found.status})` : s.outcome}`);
+    if (list.length === 1) for (const r of state.results) lines.push(`    ${r.strand === '+' ? 'Forward' : 'Reverse'}, ${r.quality.verdict}${c.variant.type === 'snv' ? `, ${measure(r, c.variant)}` : ''}`);
+  };
+  for (const x of own) await describe([x], x.label);
+  await describe(own, 'évaluation, toutes les lectures réunies');
+  for (const x of chosen) {
+    const same = own.filter(o => o.hash === x.hash).map(o => o.label);
+    const namesake = c.reads.some(f => f.name === files[chosen.indexOf(x)].name);
+    await describe([x], `${x.label} (${same.length ? `contenu identique à ${same.join(', ')}` : namesake ? 'même nom qu’un fichier de l’évaluation, contenu différent' : 'absent de l’évaluation'})`);
+  }
+  if (chosen.length > 1) await describe(chosen, 'fichiers choisis, réunis');
+  return lines;
+}
+
 /** Captures d'un cas (nouvelle analyse, à la demande) : mêmes images que dans JANUS. */
 export async function captures(c) {
   const { state, app } = await analyse(c);

@@ -25,6 +25,7 @@ Ouvrir `evaluation-janus.html` dans Chrome ou Edge (double-clic), choisir le dos
 - **Doublons** : même variant pour le même numéro de prélèvement, ou pour des numéros différents associés aux mêmes fichiers.
 - **Noms de fichiers** : absents de l'export CSV et de l'impression, car ils peuvent contenir un nom de patient.
 - **Lectures contradictoires** : signalées si, sur un même brin, une lecture montre la mutation et une autre non. Le verdict n'est pas modifié.
+- **Verdict contesté** : dans le détail d’un cas discordant ou non concluant, on peut choisir les `.ab1` ouverts dans JANUS. La page les compare par leur contenu à ceux de l’évaluation, analyse chaque fichier seul puis réuni aux autres, et affiche le signal mesuré à la position. Le texte obtenu ne contient aucun nom de fichier. Le verdict n’est pas modifié.
 - **Reprise** : les résultats sont mémorisés dans le navigateur, sans numéro ni nom de fichier (`src/journal.js`). Un cas est refait si la version de JANUS, la ligne, ses fichiers ou les mutations du lot pour ce gène changent.
 - **Mutation recherchée** : sensibilité et spécificité sur les cas conclus ; les non concluants sont comptés à part.
 - **Sans indiquer la mutation** : part des mutations trouvées et nommées exactement. L'appel des variants est le même dans les deux cas : saisir la mutation ne change que la conclusion quand elle n'est pas trouvée.

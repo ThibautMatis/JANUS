@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { appLogicSource } from '../extract.js';
 import { parseDelimited, readTable } from '../src/table.js';
 import { cleanMutation, cleanGene, casesOf, linkOf, matchFiles, markDevelopment, markDuplicates } from '../src/lot.js';
-import { referenceProvider, prepareCase, evaluateLot } from '../src/run.js';
+import { referenceProvider, prepareCase, evaluateLot, compareFiles } from '../src/run.js';
 import { wilson, targetedScore, blindScore, conflicts } from '../src/score.js';
 
 const at = p => fileURLToPath(new URL(p, import.meta.url));
@@ -158,6 +158,12 @@ test('lot fictif complet', async t => {
   const plainResult = ({ case: _, ...r }) => JSON.parse(JSON.stringify(r));
   assert.deepEqual(results.slice(0, 5).map(plainResult), partial.results.map(plainResult));
   assert.ok(![...memory.values()].some(v => /AA10|BB20|CC30|\.ab1/.test(JSON.stringify(v))), 'ni numéro ni nom de fichier mémorisés');
+  // Comparaison avec d'autres fichiers : contenu identique reconnu, contenu différent sous le même nom signalé.
+  const [f1, f2] = by('CC302-01').reads, other = by('AA101-01-001').reads[0];
+  const report = (await compareFiles(by('CC302-01'), [f1, { ...other, name: f2.name }])).join('\n');
+  assert.match(report, /choisi 1 \(contenu identique à évaluation 1\) : absent/);
+  assert.match(report, /choisi 2 \(même nom .*contenu différent\)/);
+  assert.doesNotMatch(report, /ab1|CC302|AA101/);
   // Dossier partagé déconnecté : signalé, non mémorisé.
   const lost = { ...cases[0], reads: [{ name: 'X.ab1', arrayBuffer: async () => { throw new Error('perdu'); } }] };
   await evaluateLot([lost], { journal });

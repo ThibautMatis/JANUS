@@ -3,7 +3,7 @@
 import { NAME, releaseLabel } from '../../src/version.js';
 import { readTable } from './table.js';
 import { casesOf, matchFiles, markDevelopment, markDuplicates } from './lot.js';
-import { referenceProvider, prepareCase, throttleNcbi, evaluateLot, captures } from './run.js';
+import { referenceProvider, prepareCase, throttleNcbi, evaluateLot, captures, compareFiles } from './run.js';
 import { openJournal } from './journal.js';
 import { targetedScore, blindScore, byType, decoyScore, extraCalls, isDiscordant, conflicts } from './score.js';
 
@@ -217,6 +217,17 @@ const strandName = x => (x.strand === '+' ? 'Forward' : 'Reverse');
 const readText = x => `${strandName(x)}, ${x.quality}${x.evidence ? ` : ${x.evidence}` : ''}`;
 const readLines = r => el('span', { class: 'files' }, [...r.reads.map(x => [nameOf(`${x.name} `), readText(x)]), ...r.failed.map(f => [nameOf(`${f.name} `), `Lecture ignorée : ${f.reason}`])].flatMap((x, i) => (i ? ['\n', ...x] : x)));
 
+/** Verdict contesté : l'utilisateur choisit les .ab1 qu'il a ouverts dans JANUS, comparés à ceux du cas. */
+function comparison(r) {
+  const input = el('input', { type: 'file', accept: '.ab1,.abi', multiple: true }), out = el('pre', { class: 'detail', hidden: true });
+  input.addEventListener('change', async () => {
+    out.hidden = false;
+    out.textContent = 'Comparaison…';
+    try { out.textContent = (await compareFiles(r.case, [...input.files])).join('\n'); } catch (e) { out.textContent = `Comparaison impossible : ${e.message}`; }
+  });
+  return el('div', { class: 'compare' }, el('label', {}, `Vous voyez autre chose dans ${NAME} ? Choisissez les .ab1 que vous y avez ouverts : `, input), out);
+}
+
 function renderResults() {
   const R = lot.results;
   $('step-results').hidden = !R.length;
@@ -261,7 +272,7 @@ function renderResults() {
       r.reason ? el('p', {}, `Motif donné par ${NAME} : ${r.reason}.`) : '',
       r.called ? el('p', {}, 'Appelé : ', el('span', { class: 'mono' }, r.called), ` (${r.genotype}, ${r.status}${r.fractions ? `, ${r.fractions}` : ''})`) : '',
       r.extras.length ? el('p', {}, 'Autres appels : ', r.extras.map(x => `${x.name} (${x.status})`).join(', ')) : '',
-      readLines(r), pics);
+      readLines(r), r.mutation ? comparison(r) : '', pics);
     box.addEventListener('toggle', async () => {
       if (!box.open || pics.childNodes.length) return;
       pics.append(el('p', { class: 'note' }, 'Chromatogrammes en préparation…'));

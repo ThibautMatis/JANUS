@@ -3,12 +3,15 @@ header.eval .wrap { min-height: 0; padding: 22px 16px 16px; }
 header.eval .brand { font-size: clamp(30px, 5vw, 44px); }
 h3 { margin: 26px 0 6px; font: 700 17px/1.3 "Exo 2", "Segoe UI", system-ui, sans-serif; }
 .files { white-space: pre-line; overflow-wrap: anywhere; font-size: 12.5px; }
+.compare { margin: 12px 0; }
+.compare .detail { margin: 8px 0 0; white-space: pre-wrap; }
 progress { width: 100%; accent-color: var(--primary); }
 details.case summary .tag { margin-left: 4px; }
 .proof figure { margin: 12px 0; }
 .proof img { width: 100%; background: #fff; border-radius: 6px; }
 .proof figcaption { font-size: 13px; margin-bottom: 4px; }
 @media print {
+  .compare { display: none; }
   .fname { display: none; } /* un nom de fichier peut contenir un nom de patient */
   :root { --bg: #fff; --card: #fff; --field: #fff; --text: #17293a; --muted: #5a6d7d; --border: #cfdae3; --status: #eef4f8; --ok: #1a7a45; --warn: #8a5a00; --bad: #b3261e; --accent: #127a94; }
   main > #step-results:not([hidden]) { display: block !important; }
