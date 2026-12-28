@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseABIF } from '../src/abif.js';
 import { normalize, transcriptMapper, describe } from '../src/hgvs.js';
-import { parseGenBank, listTranscripts, cdsOfTranscript, parseLocation, buildReference } from '../src/reference.js';
+import { parseGenBank, listTranscripts, cdsOfTranscript, parseLocation, buildReference, preferredTranscript } from '../src/reference.js';
 import { alignStrings } from '../src/align.js';
 import { simulate, writeABIF, rng, randomSeq } from './synth.js';
 
@@ -182,4 +182,14 @@ test('variant recherché : « c. » facultatif', async () => {
   for (const [with_, without] of [['c.4_9del', '4_9del'], ['c.10C>T', '10C>T'], ['NM_Q.1:c.4_9del', 'NM_Q.1:c.4_9del']]) {
     assert.deepEqual(parseVariantC(without, ref).variant, parseVariantC(with_, ref).variant);
   }
+});
+
+test('transcrit par défaut : celui du gène chargé, pas d’un gène voisin décrit avant lui', () => {
+  const t = (id, gene, note = '') => ({ id, gene, strand: '+', exons: [[1, 9]], note });
+  const list = [t('NM_1.1', 'VOISIN', 'MANE Select'), t('NM_2.1', 'GENE1'), t('NM_3.1', 'GENE1', 'MANE Select')];
+  const record = { definition: 'Homo sapiens gene one (GENE1), RefSeqGene on chromosome 1', comment: '' };
+  assert.equal(preferredTranscript(record, list).id, 'NM_3.1');
+  assert.equal(preferredTranscript(record, list.slice(0, 2)).id, 'NM_2.1');
+  assert.equal(preferredTranscript(record, list, 'voisin').id, 'NM_1.1');
+  assert.equal(preferredTranscript({ definition: '', comment: '' }, list.slice(0, 2)).id, 'NM_1.1', 'gène inconnu : premier transcrit');
 });
