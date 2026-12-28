@@ -53,13 +53,19 @@ test('statuts, lignes écartées et lignes à corriger', () => {
 
 test('doublons du tableau brut', () => {
   const v = { pos: 4, del: 'A', ins: '' };
-  const make = (line, expected, extra = {}) => ({ line, id: 'AB123-01', gene: 'X1', expected, variant: v, error: null, excluded: null, ...extra });
+  const make = (line, expected, extra = {}) => ({ line, id: 'AB123-01', gene: 'X1', expected, variant: v, mutation: 'c.5del', known: [], error: null, excluded: null, ...extra });
   const same = [make(2, 'présent'), make(3, 'présent'), make(4, 'absent', { excluded: 'non testé' }), make(5, 'présent', { gene: 'X2' })];
   markDuplicates(same);
   assert.deepEqual(same.map(c => c.excluded), [null, 'doublon de la ligne 2', 'non testé', null]);
   const opposite = [make(2, 'présent'), make(3, 'absent')];
   markDuplicates(opposite);
   assert.ok(opposite.every(c => /contradictoires.*2, 3/.test(c.error)));
+  // Numéro écrit avec et sans suffixe : mêmes fichiers, donc même prélèvement.
+  const reads = [fake('X1_AB123-01-001_F.ab1'), fake('X1_AB123-01-001_R.ab1')], long = { id: 'AB123-01-001', reads: [...reads].reverse() };
+  const twice = [make(2, 'présent', { reads }), make(3, 'présent', long), make(4, 'présent', { ...long, mutation: 'c.9A>G', variant: { pos: 8, del: 'A', ins: 'G' } }), make(5, 'présent', { id: 'AB123-02', reads: [fake('X1_AB123-02_F.ab1')] })];
+  markDuplicates(twice);
+  assert.deepEqual(twice.map(c => c.excluded), [null, 'doublon de la ligne 2', null, null]);
+  assert.deepEqual(twice.map(c => c.known), [['c.9A>G'], ['c.9A>G'], ['c.5del', 'c.5del'], []], 'autre mutation du même prélèvement connue');
 });
 
 test('association des fichiers par le numéro de prélèvement', () => {

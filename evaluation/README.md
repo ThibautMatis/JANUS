@@ -22,6 +22,8 @@ Ouvrir `evaluation-janus.html` dans Chrome ou Edge (double-clic), choisir le dos
 - **Même moteur** : `build.js` assemble les modules de `src/` et extrait de `src/app.js` le code du verdict. Un test échoue si ce code n'est plus à jour.
 - **Lignes à corriger** (non évaluées) : gène et mutation incohérents, base ou acide aminé de référence différents, fichiers introuvables ou ambigus, statuts contradictoires.
 - **Lignes écartées** : statut autre que détecté ou non détecté, événement de plusieurs exons, indel plus grand que ce que JANUS recherche, doublon.
+- **Doublons** : même variant pour le même numéro de prélèvement, ou pour des numéros différents associés aux mêmes fichiers.
+- **Noms de fichiers** : absents de l'export CSV et de l'impression, car ils peuvent contenir un nom de patient.
 - **Mutation recherchée** : sensibilité et spécificité sur les cas conclus ; les non concluants sont comptés à part.
 - **Sans indiquer la mutation** : part des mutations trouvées et nommées exactement. L'appel des variants est le même dans les deux cas : saisir la mutation ne change que la conclusion quand elle n'est pas trouvée.
 - **Contrôles croisés** : mutations des autres prélèvements du même gène, là où la position est lue. Indicatif.

@@ -9,6 +9,7 @@ details.case summary .tag { margin-left: 4px; }
 .proof img { width: 100%; background: #fff; border-radius: 6px; }
 .proof figcaption { font-size: 13px; margin-bottom: 4px; }
 @media print {
+  .fname { display: none; } /* un nom de fichier peut contenir un nom de patient */
   :root { --bg: #fff; --card: #fff; --field: #fff; --text: #17293a; --muted: #5a6d7d; --border: #cfdae3; --status: #eef4f8; --ok: #1a7a45; --warn: #8a5a00; --bad: #b3261e; --accent: #127a94; }
   main > #step-results:not([hidden]) { display: block !important; }
   main > #step-results > *:not(#reportView) { display: block !important; }

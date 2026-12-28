@@ -5,6 +5,7 @@ import { analyzeRead, mergeCalls, DEFAULTS } from '../../src/decompose.js';
 import { loadGene, fetchGenBank, cdsOfTranscript, referenceFromRecord, referenceFromGenBank } from '../../src/reference.js';
 import { parseVariantC, variantKey, hgvsNames } from '../../src/hgvs.js';
 import { translate, THREE } from '../../src/protein.js';
+import { sameSample } from './lot.js';
 import { appLogic } from './app-logic.gen.js';
 
 /**
@@ -133,7 +134,7 @@ export async function analyse(c) {
       const read = parseABIF(await file.arrayBuffer());
       read.name = file.name;
       results.push(analyzeRead(read, c.ref, {}));
-    } catch (e) { failed.push({ name: file.name, reason: e.message }); }
+    } catch (e) { failed.push({ name: file.name, reason: e.message.replace(file.name, '').replace(/^\s*:\s*/, '') }); }
   }
   const state = { ref: c.ref, results, failed, merged: mergeCalls(results.filter(r => r.quality.verdict !== 'illisible'), c.ref), sought: null };
   return { state, app: appLogic(state) };
@@ -200,11 +201,11 @@ export async function evaluateCase(c, others = []) {
 export async function captures(c) {
   const { state, app } = await analyse(c);
   if (!state.results.length) return [];
-  const call = v => app.variantCaptures(v).map(x => ({ src: x.src, text: `${x.result.name} (${x.result.strand === '+' ? 'Forward' : 'Reverse'}) : ${shortName(v)}, ${v.status}` }));
+  const call = v => app.variantCaptures(v).map(x => ({ src: x.src, name: x.result.name, text: `${x.result.strand === '+' ? 'Forward' : 'Reverse'} : ${shortName(v)}, ${v.status}` }));
   if (!c.mutation) return state.merged.flatMap(call);
   const s = app.seek(c.mutation);
   const out = s.found ? (s.foundAs ?? [s.found]).flatMap(call) : s.near ? call(s.near) : [];
-  const seen = s.found ? [] : s.reads.filter(x => x.center !== null).map(x => ({ src: app.soughtCapture(s.variant, x), text: `${x.result.name} (${x.result.strand === '+' ? 'Forward' : 'Reverse'}) : ${app.READ_VERDICT[x.evidence]}` }));
+  const seen = s.found ? [] : s.reads.filter(x => x.center !== null).map(x => ({ src: app.soughtCapture(s.variant, x), name: x.result.name, text: `${x.result.strand === '+' ? 'Forward' : 'Reverse'} : ${app.READ_VERDICT[x.evidence]}` }));
   return [...out, ...seen];
 }
 
@@ -223,7 +224,7 @@ export async function evaluateLot(cases, { onProgress = () => {}, stopped = () =
     onProgress(i, valid.length, c);
     await breathe();
     try {
-      out.push(await evaluateCase(c, valid.filter(o => o !== c && o.id !== c.id && o.expected === 'présent' && o.gene === c.gene)));
+      out.push(await evaluateCase(c, valid.filter(o => o !== c && !sameSample(o, c) && o.expected === 'présent' && o.gene === c.gene)));
     } catch (e) { c.error = `erreur pendant l’analyse : ${e.message}`; }
   }
   return out;

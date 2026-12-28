@@ -86,27 +86,35 @@ export function casesOf(rows) {
     cases.push(c);
   });
   if (!cases.length) throw new Error('aucun cas sous la ligne d’en-tête');
-  // Même prélèvement sur plusieurs lignes : une mutation détectée sur l'une est connue pour les autres.
-  for (const c of cases) for (const o of cases) if (o !== c && o.id === c.id && o.gene === c.gene && o.expected === 'présent' && o.mutation && !o.error && !o.excluded) c.known.push(o.mutation);
   return cases;
 }
 
+const filesKey = c => (c.reads || []).map(f => pathOf(f)).sort().join('\n');
+/** Même prélèvement : même numéro, ou exactement les mêmes fichiers (« AB123-01 » et « AB123-01-001 »). */
+export const sameSample = (a, b) => plain(a.id) === plain(b.id) || (filesKey(a) !== '' && filesKey(a) === filesKey(b));
+
 /**
- * Lignes répétées (même prélèvement, même gène, même variant une fois normalisé) : comptées une fois.
- * Si elles se contredisent, aucune n'est évaluée. À appeler après prepareCase.
+ * Rapproche les lignes d'un même prélèvement. À appeler après prepareCase.
+ *  - même variant une fois normalisé : compté une fois ; si les statuts se contredisent, aucune ligne n'est évaluée ;
+ *  - autre variant détecté : connu, à ne pas compter comme inattendu.
  */
 export function markDuplicates(cases) {
-  const groups = new Map();
-  for (const c of cases) {
-    if (c.error || c.excluded) continue;
-    const v = c.variant, key = [plain(c.id), c.gene, v ? `${v.pos}:${v.del}>${v.ins}` : 'aucun'].join('|');
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(c);
-  }
-  for (const list of groups.values()) {
-    if (list.length < 2) continue;
-    if (new Set(list.map(c => c.expected)).size > 1) for (const c of list) c.error = `statuts contradictoires pour la même mutation : lignes ${list.map(x => x.line).join(', ')}`;
-    else for (const c of list.slice(1)) c.excluded = `doublon de la ligne ${list[0].line}`;
+  const keyOf = c => `${c.gene}|${c.variant ? `${c.variant.pos}:${c.variant.del}>${c.variant.ins}` : 'aucun'}`;
+  const valid = cases.filter(c => !c.error && !c.excluded);
+  // Lignes d'un même prélèvement, retrouvées par le numéro ou par les fichiers.
+  const index = new Map();
+  const labels = c => [`n|${plain(c.id)}`, ...(filesKey(c) ? [`f|${filesKey(c)}`] : [])];
+  for (const c of valid) for (const l of labels(c)) { if (!index.has(l)) index.set(l, []); index.get(l).push(c); }
+  const siblings = new Map(valid.map(c => {
+    const group = new Set([c]);
+    for (const x of group) for (const l of labels(x)) for (const o of index.get(l)) group.add(o); // de proche en proche
+    return [c, [...group].filter(o => o.gene === c.gene)];
+  }));
+  for (const c of valid) {
+    const group = siblings.get(c), same = group.filter(o => keyOf(o) === keyOf(c)).sort((a, b) => a.line - b.line);
+    c.known.push(...group.filter(o => o.expected === 'présent' && o.variant && keyOf(o) !== keyOf(c)).map(o => o.mutation));
+    if (new Set(same.map(o => o.expected)).size > 1) c.error = `statuts contradictoires pour la même mutation : lignes ${same.map(o => o.line).join(', ')}`;
+    else if (same[0] !== c) c.excluded = `doublon de la ligne ${same[0].line}`;
   }
 }
 

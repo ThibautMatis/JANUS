@@ -24,6 +24,19 @@ function table(head, rows) {
     el('thead', {}, el('tr', {}, head.map(h => el('th', {}, h)))),
     el('tbody', {}, rows.map(r => (r instanceof Node ? r : el('tr', {}, r.map(x => el('td', {}, x))))))));
 }
+// Un nom de fichier .ab1 peut contenir un nom de patient : affiché à l'écran pour la relecture, il est retiré
+// de l'export et masqué à l'impression.
+const nameOf = name => el('span', { class: 'fname' }, name);
+/** Découpe un texte autour des noms de fichiers du lot : [[texte, estUnNom], …]. */
+function splitNames(text) {
+  let parts = [[text, false]];
+  if (!/\.(ab1|abi)/i.test(text)) return parts;
+  const names = [...new Set(lot.files.map(f => f.name))].filter(n => text.includes(n)).sort((a, b) => b.length - a.length);
+  for (const n of names) parts = parts.flatMap(([t, hit]) => (hit ? [[t, hit]] : t.split(n).flatMap((x, i) => (i ? [[n, true], [x, false]] : [[x, false]]))));
+  return parts.filter(([t]) => t);
+}
+const withNames = text => splitNames(text).map(([t, hit]) => (hit ? nameOf(t) : t));
+const withoutNames = text => splitNames(text).map(([t, hit]) => (hit ? '[fichier]' : t)).join('');
 const nb = n => n.toLocaleString('fr-FR');
 const plural = (n, one, many = one + 's') => `${nb(n)} ${n > 1 ? many : one}`;
 
@@ -177,7 +190,9 @@ const TARGETED = { VP: ['trouvé, attendu', 'ok'], VN: ['non trouvé, attendu', 
 const BLIND = { confirmé: ['trouvé, confirmé F/R', 'ok'], 'à confirmer': ['trouvé sur un seul brin', 'warn'], 'autre nom': ['indel nommé autrement', 'bad'], manqué: ['non trouvé', 'bad'],
   'sans appel': ['aucun appel', 'ok'], 'appel en trop': ['appel non attendu', 'bad'], 'autre appel': ['autre variant, à relire', 'warn'], NC: ['non concluant', 'warn'] };
 const label = (map, k) => (k ? tag(...map[k]) : '—');
-const readLines = r => el('span', { class: 'files' }, [...r.reads.map(x => `${x.name} (${x.strand === '+' ? 'F' : 'R'}, ${x.quality})${x.evidence ? ` : ${x.evidence}` : ''}`), ...r.failed.map(f => `${f.name} : ignoré, ${f.reason}`)].join('\n'));
+const strandName = x => (x.strand === '+' ? 'Forward' : 'Reverse');
+const readText = x => `${strandName(x)}, ${x.quality}${x.evidence ? ` : ${x.evidence}` : ''}`;
+const readLines = r => el('span', { class: 'files' }, [...r.reads.map(x => [nameOf(`${x.name} `), readText(x)]), ...r.failed.map(f => [nameOf(`${f.name} `), `Lecture ignorée : ${f.reason}`])].flatMap((x, i) => (i ? ['\n', ...x] : x)));
 
 function renderResults() {
   const R = lot.results;
@@ -230,7 +245,7 @@ function renderResults() {
       await new Promise(x => setTimeout(x, 20));
       try {
         const list = await captures(r.case);
-        pics.replaceChildren(...(list.length ? list.map(x => el('figure', {}, el('figcaption', {}, x.text), el('img', { src: x.src, alt: x.text }))) : [el('p', { class: 'note' }, 'Aucune capture : position non lue.')]));
+        pics.replaceChildren(...(list.length ? list.map(x => el('figure', {}, el('figcaption', {}, nameOf(`${x.name} `), x.text), el('img', { src: x.src, alt: x.text }))) : [el('p', { class: 'note' }, 'Aucune capture : position non lue.')]));
       } catch (e) { pics.replaceChildren(el('p', { class: 'note' }, `Capture impossible : ${e.message}`)); }
     });
     out.push(box);
@@ -244,7 +259,7 @@ function renderResults() {
     table(['Ligne', 'Prélèvement', 'Gène', 'Mutation', 'Attendu', 'Mutation recherchée', 'Sans l’indiquer', 'Lectures'], R.map(r =>
       [r.line, r.id, r.gene, el('span', { class: 'mono' }, r.mutation || '—'), EXPECTED[r.expected], label(TARGETED, r.targeted), label(BLIND, r.blind), readLines(r)])));
   if (errors.length || excluded.length) out.push(el('h3', {}, 'Lignes non évaluées'),
-    table(['Ligne', 'Prélèvement', 'Gène', 'Mutation', 'Raison'], [...errors, ...excluded].map(c => [c.line, c.id, c.gene, el('span', { class: 'mono' }, c.raw), `${c.error ? 'à corriger' : 'écartée'} : ${c.error || c.excluded}`])));
+    table(['Ligne', 'Prélèvement', 'Gène', 'Mutation', 'Raison'], [...errors, ...excluded].map(c => [c.line, c.id, c.gene, el('span', { class: 'mono' }, c.raw), withNames(`${c.error ? 'à corriger' : 'écartée'} : ${c.error || c.excluded}`)])));
   $('results').replaceChildren(...out.filter(x => x !== ''));
   $('step-results').scrollIntoView({ behavior: 'smooth' });
 }
@@ -259,8 +274,8 @@ function csv(rows) {
 $('export').addEventListener('click', () => {
   const head = ['ligne', 'prelevement', 'gene', 'transcrit', 'mutation', 'type', 'attendu', 'mutation_recherchee', 'sans_l_indiquer', 'motif', 'appel', 'genotype', 'confirmation', 'fractions', 'autres_appels', 'lectures', 'version_janus'];
   const rows = lot.results.map(r => [r.line, r.id, r.gene, r.transcript, r.mutation, r.type, EXPECTED[r.expected], r.targeted ? TARGETED[r.targeted][0] : '', BLIND[r.blind][0], r.reason, r.called, r.genotype, r.status, r.fractions,
-    r.extras.map(x => `${x.name} (${x.status})`).join(', '), [...r.reads.map(x => `${x.name} (${x.strand}, ${x.quality})${x.evidence ? ` : ${x.evidence}` : ''}`), ...r.failed.map(f => `${f.name} : ${f.reason}`)].join(' | '), releaseLabel()]);
-  for (const c of lot.cases.filter(x => x.error || x.excluded)) rows.push([c.line, c.id, c.gene, c.transcript, c.raw, '', EXPECTED[c.expected] ?? '', 'non évalué', 'non évalué', c.error || c.excluded, '', '', '', '', '', '', releaseLabel()]);
+    r.extras.map(x => `${x.name} (${x.status})`).join(', '), [...r.reads.map(readText), ...r.failed.map(f => `lecture ignorée : ${withoutNames(f.reason)}`)].join(' | '), releaseLabel()]);
+  for (const c of lot.cases.filter(x => x.error || x.excluded)) rows.push([c.line, c.id, c.gene, c.transcript, c.raw, '', EXPECTED[c.expected] ?? '', 'non évalué', 'non évalué', withoutNames(c.error || c.excluded), '', '', '', '', '', '', releaseLabel()]);
   const url = URL.createObjectURL(new Blob([csv([head, ...rows])], { type: 'text/csv;charset=utf-8' }));
   el('a', { href: url, download: 'evaluation_janus.csv' }).click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
