@@ -792,6 +792,17 @@ export function mergeCalls(results, ref = null) {
   // qui explique le mieux l'ensemble des lectures informatives.
   const net = v => v.ins.length - v.del.length;
   const indels = [...merged.values()].filter(m => m.type !== 'snv');
+  // Les lectures qui avaient choisi l'autre placement soutiennent le placement retenu.
+  const absorb = (winner, v) => {
+    for (const x of v.reads) {
+      if (!winner.reads.some(w => w.result === x.result)) {
+        winner.reads.push({ ...x, flags: [...x.flags, `placement initial ${x.result.variants.find(y => y.key === v.key)?.names.g.split(':')[1] ?? ''}`] });
+        winner.strands.add(x.strand);
+      }
+    }
+    merged.delete(v.key);
+  };
+  if (seq) preferSimpleIndels(merged, indels, absorb);
   for (const a of indels) {
     if (!merged.has(a.key)) continue;
     const rivals = indels.filter(b => merged.has(b.key) && net(b) === net(a) && Math.abs(b.pos - a.pos) <= 10);
@@ -803,16 +814,7 @@ export function mergeCalls(results, ref = null) {
     }, 0);
     const scored = rivals.map(v => ({ v, score: total(v) })).sort((x, y) => y.score - x.score);
     const winner = scored[0].v;
-    for (const { v } of scored.slice(1)) {
-      // Les lectures qui avaient choisi l'autre placement soutiennent le placement retenu.
-      for (const x of v.reads) {
-        if (!winner.reads.some(w => w.result === x.result)) {
-          winner.reads.push({ ...x, flags: [...x.flags, `placement initial ${x.result.variants.find(y => y.key === v.key)?.names.g.split(':')[1] ?? ''}`] });
-          winner.strands.add(x.strand);
-        }
-      }
-      merged.delete(v.key);
-    }
+    for (const { v } of scored.slice(1)) absorb(winner, v);
   }
 
   // Un indel et sa forme miroir (délétion de X / duplication de X au même endroit) expliquent le même
@@ -858,6 +860,35 @@ export function mergeCalls(results, ref = null) {
     });
   }
   return out.sort((a, b) => a.pos - b.pos);
+}
+
+/**
+ * Délétion-insertion appelée par une lecture, indel simple de même bilan appelé par l'autre, au même
+ * endroit : autour d'une rupture, le séquenceur peut ajouter ou oublier un pic ; la lecture concernée est
+ * alors décalée sur quelques bases et son indel, simple, s'écrit à tort en délétion-insertion (ex. BRCA2
+ * c.1929del, net sur la Reverse, lu c.1934_1944delinsAGAAGCTGTT sur la Forward). L'ajustement de cette
+ * lecture ne peut pas servir d'arbitre : c'est elle qui est décalée. On suit donc la lecture la plus
+ * fidèle à son propre appel ; l'indel simple l'emporte s'il s'agit de celle qui l'a appelé.
+ */
+function preferSimpleIndels(merged, indels, absorb) {
+  const net = v => v.ins.length - v.del.length, end = v => v.pos + v.del.length;
+  // « Indel + une substitution » (splitSnvFromIndel) : jugé à part, substitution comprise, par splitNeighbours.
+  for (const d of indels.filter(m => m.type === 'delins' && net(m) !== 0 && !splitSnvFromIndel(m))) {
+    const near = indels.filter(s => s.type !== 'delins' && merged.has(s.key) && net(s) === net(d)
+      && s.pos <= end(d) + 10 && end(s) >= d.pos - 10);
+    for (const s of near) {
+      const lo = Math.min(d.pos, s.pos) - 30, hi = Math.max(end(d), end(s)) + 30;
+      const fit = (x, v) => {
+        const own = x.result.variants.filter(y => y.genotype === 'hétérozygote' && (end(y) < lo + 20 || y.pos > hi - 20));
+        return x.result.explainAt([...own, v], lo, hi);
+      };
+      const simple = s.reads.filter(x => x.result.explainAt && !d.reads.some(y => y.result === x.result));
+      const complex = d.reads.filter(x => x.result.explainAt);
+      if (!simple.length || !complex.length) continue;
+      const best = Math.max(...simple.map(x => fit(x, s)));
+      if (simple.every(x => fit(x, s) > fit(x, d)) && best >= Math.max(...complex.map(x => fit(x, d)))) { absorb(s, d); break; }
+    }
+  }
 }
 
 /**

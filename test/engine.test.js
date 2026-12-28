@@ -323,3 +323,28 @@ test('substitution confirmée + faux doubles pics contigus sur une seule lecture
       [`g.${p - 1}_${p}delinsAC non retrouvé sur l’autre lecture`, `g.${p + 1}C>G confirmé F/R`]);
   }
 });
+
+test('délétion nette sur une lecture, pics mal segmentés sur l’autre (cas BRCA2 c.1929del) : pas de delins', () => {
+  const ctx = 'CTTCTGTGAAAAGAAGCTGTTCACAGAATGATT';
+  const s0 = randomSeq(6000, rng(47));
+  const seq = s0.slice(0, 2279) + ctx + s0.slice(2279 + ctx.length);
+  const ref = buildReference({ accession: 'NG_S.1', seq });
+  const p = 2279 + ctx.indexOf('GAAAAG'); // G supprimé
+  const wt = seq.slice(1849, 2650), i = p - 1849, mut = wt.slice(0, i) + wt.slice(i + 1);
+  let misread = 0;
+  for (let seed = 2; seed < 8; seed++) {
+    const F = simulate([wt.slice(30), mut.slice(30)], [0.5, 0.5], { length: 650, seed });
+    const R = simulate([revcomp(wt).slice(30), revcomp(mut).slice(30)], [0.5, 0.5], { length: 650, seed: seed + 50 });
+    // Forward : le séquenceur oublie un pic après la rupture et en ajoute un autour d'elle.
+    const at = i - 30;
+    F.positions.splice(at + 15, 1);
+    F.positions.splice(at, 0, Math.round((F.positions[at - 1] + F.positions[at]) / 2));
+    F.bases = F.positions.map(x => [...'ACGT'].reduce((b, y) => (F.traces[y][x] > F.traces[b][x] ? y : b), 'A')).join('');
+    F.name = 'F'; R.name = 'R';
+    const results = [F, R].map(r => analyzeRead(r, ref));
+    if (results[0].variants.some(v => v.type === 'delins')) misread++;
+    const indels = mergeCalls(results, ref).filter(m => m.type !== 'snv');
+    assert.deepEqual(indels.map(m => `${m.names.g.split(':')[1]} ${m.status}`), [`g.${p + 1}del confirmé F/R`]);
+  }
+  assert.ok(misread >= 3, `la Forward seule doit reproduire la fausse delins (${misread}/6)`);
+});
