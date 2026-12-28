@@ -1102,7 +1102,7 @@ function el(tag, props = {}, ...children) {
 
 /** Nouvelle analyse : variants confirmés F/R cochés par défaut, à classer. */
 function resetReport() {
-  report.choices = new Map(state.merged.map(v => [v.key, { checked: v.status === 'confirmé F/R' || (state.sought?.foundAs ?? [state.sought?.found]).includes(v), classId: '' }]));
+  report.choices = new Map(state.merged.map(v => [v.key, { checked: v.status === 'confirmé F/R' || (state.sought?.foundAs ?? [state.sought?.found]).includes(v), classId: '', rejected: false }]));
   report.edited = false;
   renderReportTable();
   updateConclusion();
@@ -1112,6 +1112,9 @@ function resetReport() {
 const selectedForReport = () => state.merged
   .filter(v => report.choices.get(v.key)?.checked)
   .map(v => ({ variant: v, classId: report.choices.get(v.key).classId }));
+
+/** Variants non confirmés sur les deux brins, ni retenus ni écartés : ils empêchent de conclure à l'absence. */
+const isPending = v => v.status !== 'confirmé F/R' && !report.choices.get(v.key)?.checked && !report.choices.get(v.key)?.rejected;
 
 function renderReportTable() {
   const body = $('reportTable').querySelector('tbody');
@@ -1126,8 +1129,20 @@ function renderReportTable() {
     box.setAttribute('aria-label', `Inclure ${v.names.c || v.names.g} dans le rapport`);
     const select = el('select', {}, el('option', { value: '' }, '— à classer —'), CLASSES.map(c => el('option', { value: c.id }, c.long)));
     select.value = choice.classId;
+    // Variant non confirmé : l'écarter après relecture (artefact) permet de conclure à l'absence.
+    const reject = v.status === 'confirmé F/R' ? null : el('button', { type: 'button', class: 'ghost reject' });
+    const showReject = () => {
+      if (!reject) return;
+      reject.hidden = choice.checked;
+      reject.textContent = choice.rejected ? 'Écarté · annuler' : 'Écarter';
+      reject.title = choice.rejected ? 'Remettre ce variant à confirmer' : 'Écarter ce variant après relecture du chromatogramme';
+    };
+    showReject();
+    reject?.addEventListener('click', () => { choice.rejected = !choice.rejected; refresh(); });
     const refresh = () => {
       choice.checked = box.checked;
+      if (choice.checked) choice.rejected = false;
+      showReject();
       choice.classId = select.value;
       select.classList.toggle('missing', choice.checked && !choice.classId);
       updateConclusion();
@@ -1139,14 +1154,14 @@ function renderReportTable() {
     body.append(el('tr', {},
       el('td', {}, box),
       el('td', { class: 'mono' }, `${v.names.c ? v.names.c.split(':')[1] : v.names.g.split(':')[1]} ${v.protein?.short || ''}`),
-      el('td', {}, statusTag(v)),
+      el('td', {}, statusTag(v), reject),
       el('td', {}, select)));
   }
 }
 
 function updateConclusion(force = false) {
   if (report.edited && !force) return;
-  $('repConclusion').value = state.ref && state.results.length ? conclusion(selectedForReport(), state.ref, state.results, state.sought) : '';
+  $('repConclusion').value = state.ref && state.results.length ? conclusion(selectedForReport(), state.ref, state.results, state.sought, state.merged.filter(isPending)) : '';
   report.edited = false;
 }
 
