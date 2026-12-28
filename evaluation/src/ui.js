@@ -4,6 +4,7 @@ import { NAME, releaseLabel } from '../../src/version.js';
 import { readTable } from './table.js';
 import { casesOf, matchFiles, markDevelopment, markDuplicates } from './lot.js';
 import { referenceProvider, prepareCase, throttleNcbi, evaluateLot, captures } from './run.js';
+import { openJournal } from './journal.js';
 import { targetedScore, blindScore, byType, decoyScore, extraCalls, isDiscordant } from './score.js';
 
 throttleNcbi();
@@ -109,7 +110,7 @@ function resetLot() {
 function updateButtons() {
   $('check').disabled = lot.running || !lot.files.length || !lot.table;
   $('run').disabled = lot.running || !lot.cases.some(c => !c.error && !c.excluded);
-  for (const id of ['folder', 'table', 'development']) $(id).disabled = lot.running;
+  for (const id of ['folder', 'table', 'development', 'forget']) $(id).disabled = lot.running;
 }
 
 // --- Vérification -----------------------------------------------------------------------------------
@@ -166,24 +167,42 @@ $('run').addEventListener('click', async () => {
   updateButtons();
   $('stop').hidden = $('progress').hidden = false;
   $('step-results').hidden = true;
+  // Erreurs d'une analyse précédente (dossier déconnecté, par exemple) : nouvelle tentative.
+  for (const c of lot.cases) if (/^erreur pendant l’analyse/.test(c.error ?? '')) c.error = null;
   const start = Date.now();
-  lot.results = await evaluateLot(lot.cases, {
+  const { results, resumed } = await evaluateLot(lot.cases, {
+    journal: lot.journal,
     stopped: () => lot.stop,
-    onProgress: (i, n, c) => {
-      $('progress').max = n;
-      $('progress').value = i;
-      const left = i ? Math.ceil((Date.now() - start) / i * (n - i) / 60000) : null;
-      status('runStatus', `Cas ${i + 1} sur ${n} : ${c.id}${left !== null ? ` · environ ${left} min restante(s)` : ''}`);
+    onProgress: ({ index, total, resumed: known, current }) => {
+      $('progress').max = total;
+      $('progress').value = index;
+      const done = index - known; // la durée se mesure sur les cas réellement analysés
+      const left = done > 4 ? Math.ceil((Date.now() - start) / done * (total - index) / 60000) : null;
+      status('runStatus', `Cas ${nb(index + 1)} sur ${nb(total)} : ${current.id}${known ? ` · ${nb(known)} repris d’une analyse précédente` : ''}${left !== null ? ` · environ ${left > 90 ? `${Math.round(left / 60)} h` : `${left} min`} restante(s)` : ''}`);
     },
   });
+  lot.results = results;
   lot.running = false;
   lot.date = new Date();
   $('stop').hidden = $('progress').hidden = true;
-  status('runStatus', `${lot.stop ? 'Arrêté : ' : 'Terminé : '}${plural(lot.results.length, 'cas évalué', 'cas évalués')}.`);
+  const failed = lot.cases.filter(c => /^erreur pendant l’analyse/.test(c.error ?? ''));
+  status('runStatus', [`${lot.stop ? 'Arrêté : ' : 'Terminé : '}${plural(results.length, 'cas évalué', 'cas évalués')}${resumed ? `, dont ${nb(resumed)} repris d’une analyse précédente` : ''}.`,
+    failed.length ? `⚠ ${plural(failed.length, 'cas non analysé', 'cas non analysés')} : ${failed[0].error}. Relancez l’évaluation pour les reprendre.` : ''].filter(Boolean).join('\n'), failed.length > 0);
   updateButtons();
   renderResults();
+  showJournal();
 });
 $('stop').addEventListener('click', () => { lot.stop = true; });
+
+/** Résultats mémorisés dans ce navigateur : combien, et de quoi les effacer. */
+async function showJournal() {
+  const n = lot.journal ? await lot.journal.count() : 0;
+  $('journal').textContent = !lot.journal ? 'Ce navigateur refuse la mémorisation : une analyse interrompue sera à refaire en entier.'
+    : n ? `${plural(n, 'résultat mémorisé', 'résultats mémorisés')} dans ce navigateur, sans numéro de prélèvement ni nom de fichier.` : '';
+  $('forget').hidden = !n;
+}
+openJournal().then(j => { lot.journal = j; showJournal(); });
+$('forget').addEventListener('click', async () => { if (!lot.running) { await lot.journal.clear(); showJournal(); } });
 
 // --- Résultats --------------------------------------------------------------------------------------
 

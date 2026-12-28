@@ -24,6 +24,7 @@ Ouvrir `evaluation-janus.html` dans Chrome ou Edge (double-clic), choisir le dos
 - **Lignes écartées** : statut autre que détecté ou non détecté, événement de plusieurs exons, indel plus grand que ce que JANUS recherche, doublon, cas ayant servi à la mise au point (numéros saisis dans la page).
 - **Doublons** : même variant pour le même numéro de prélèvement, ou pour des numéros différents associés aux mêmes fichiers.
 - **Noms de fichiers** : absents de l'export CSV et de l'impression, car ils peuvent contenir un nom de patient.
+- **Reprise** : les résultats sont mémorisés dans le navigateur, sans numéro ni nom de fichier (`src/journal.js`). Un cas est refait si la version de JANUS, la ligne, ses fichiers ou les mutations du lot pour ce gène changent.
 - **Mutation recherchée** : sensibilité et spécificité sur les cas conclus ; les non concluants sont comptés à part.
 - **Sans indiquer la mutation** : part des mutations trouvées et nommées exactement. L'appel des variants est le même dans les deux cas : saisir la mutation ne change que la conclusion quand elle n'est pas trouvée.
 - **Contrôles croisés** : mutations des autres prélèvements du même gène, là où la position est lue. Indicatif.

@@ -140,7 +140,21 @@ test('lot fictif complet', async t => {
   assert.match(by('CC309-01').error, /aucun fichier/);
   assert.equal(cases.filter(c => c.error || c.excluded).length, 8);
 
-  const results = await evaluateLot(cases);
+  const memory = new Map(), journal = { get: async k => memory.get(k), put: async (k, v) => { memory.set(k, JSON.parse(JSON.stringify(v))); } };
+  // Interruption après 5 cas, puis reprise : mêmes résultats qu'une analyse d'une traite.
+  let seen = 0;
+  const partial = await evaluateLot(cases, { journal, stopped: () => seen++ === 5 });
+  assert.deepEqual([partial.results.length, memory.size], [5, 5]);
+  const { results, resumed } = await evaluateLot(cases, { journal });
+  assert.equal(resumed, 5);
+  const plainResult = ({ case: _, ...r }) => JSON.parse(JSON.stringify(r));
+  assert.deepEqual(results.slice(0, 5).map(plainResult), partial.results.map(plainResult));
+  assert.ok(![...memory.values()].some(v => /AA10|BB20|CC30|\.ab1/.test(JSON.stringify(v))), 'ni numéro ni nom de fichier mémorisés');
+  // Dossier partagé déconnecté : signalé, non mémorisé.
+  const lost = { ...cases[0], reads: [{ name: 'X.ab1', arrayBuffer: async () => { throw new Error('perdu'); } }] };
+  await evaluateLot([lost], { journal });
+  assert.match(lost.error, /inaccessible/);
+  assert.equal(memory.size, results.length);
   const r = id => results.find(x => x.id === id);
   assert.equal(results.length, cases.length - 8);
   for (const x of results.filter(x => /^AA/.test(x.id))) assert.deepEqual([x.targeted, x.blind], ['VP', 'confirmé'], `${x.id} ${x.mutation} ${x.called} ${x.reason}`);

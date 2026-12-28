@@ -5,7 +5,7 @@ import { analyzeRead, mergeCalls, DEFAULTS } from '../../src/decompose.js';
 import { loadGene, fetchGenBank, cdsOfTranscript, referenceFromRecord, referenceFromGenBank } from '../../src/reference.js';
 import { parseVariantC, variantKey, hgvsNames } from '../../src/hgvs.js';
 import { translate, THREE } from '../../src/protein.js';
-import { sameSample } from './lot.js';
+import { caseKey, strip, restore } from './journal.js';
 import { appLogic } from './app-logic.gen.js';
 
 /**
@@ -130,8 +130,10 @@ export async function prepareCase(c, getReference, onProgress) {
 export async function analyse(c) {
   const results = [], failed = [];
   for (const file of c.reads) {
+    let buffer;
+    try { buffer = await file.arrayBuffer(); } catch (e) { throw new Error(`fichier inaccessible, dossier partagé déconnecté ? (${e.message})`); }
     try {
-      const read = parseABIF(await file.arrayBuffer());
+      const read = parseABIF(buffer);
       read.name = file.name;
       results.push(analyzeRead(read, c.ref, {}));
     } catch (e) { failed.push({ name: file.name, reason: e.message.replace(file.name, '').replace(/^\s*:\s*/, '') }); }
@@ -142,7 +144,7 @@ export async function analyse(c) {
 
 const shortName = v => (v.names.c || v.names.g).split(':')[1];
 
-/** Verdicts d'un cas. `others` : autres cas du même gène, dont les mutations servent de contrôles croisés. */
+/** Verdicts d'un cas. `others` : cas de même référence, dont les mutations servent de contrôles croisés. */
 export async function evaluateCase(c, others = []) {
   const { state, app } = await analyse(c);
   const usable = state.results.filter(r => r.quality.verdict !== 'illisible');
@@ -187,9 +189,10 @@ export async function evaluateCase(c, others = []) {
 
   // Contrôles croisés : seulement si la position est lue, et hors variants que le cas porte ou pourrait porter.
   const own = new Set([c.variant && variantKey(c.variant), ...c.known.map(k => variantKey(parseVariantC(k, c.ref).variant))]);
-  for (const o of state.results.length ? others : []) {
+  const covered = v => usable.some(r => v.pos + 1 >= r.refStart && v.pos <= r.refEnd);
+  for (const o of others.filter(x => covered(x.variant))) {
     const key = variantKey(o.variant);
-    if (own.has(key) || o.ref !== c.ref) continue;
+    if (own.has(key)) continue;
     own.add(key);
     const d = seek(o.mutation);
     if (d.found || d.near || d.reads.some(app.isRead)) r.decoys.push({ name: o.name, outcome: d.outcome, reason: d.reason ?? '' });
@@ -216,16 +219,31 @@ const breathe = () => new Promise(resolve => {
   port2.postMessage(0);
 });
 
-/** Évalue tous les cas valides, l'un après l'autre. */
-export async function evaluateLot(cases, { onProgress = () => {}, stopped = () => false } = {}) {
+/**
+ * Évalue tous les cas valides, l'un après l'autre. Avec un journal (journal.js), chaque résultat est mémorisé
+ * dès qu'il est obtenu, et un cas déjà analysé à l'identique est repris sans nouvelle analyse.
+ */
+export async function evaluateLot(cases, { onProgress = () => {}, stopped = () => false, journal = null } = {}) {
   const valid = cases.filter(c => !c.error && !c.excluded), out = [];
+  // Contrôles croisés : mutations détectées dans le lot, une fois chacune, par référence.
+  const decoys = new Map();
+  for (const c of valid) {
+    if (!decoys.has(c.ref)) decoys.set(c.ref, new Map());
+    if (c.expected === 'présent') decoys.get(c.ref).set(variantKey(c.variant), c);
+  }
+  let resumed = 0;
   for (const [i, c] of valid.entries()) {
     if (stopped()) break;
-    onProgress(i, valid.length, c);
+    onProgress({ index: i, total: valid.length, resumed, current: c });
     await breathe();
     try {
-      out.push(await evaluateCase(c, valid.filter(o => o !== c && !sameSample(o, c) && o.expected === 'présent' && o.gene === c.gene)));
-    } catch (e) { c.error = `erreur pendant l’analyse : ${e.message}`; }
+      const others = [...decoys.get(c.ref).values()], key = journal && await caseKey(c, others);
+      const stored = journal && await journal.get(key);
+      if (stored) { out.push(restore(stored, c)); resumed++; continue; }
+      const r = await evaluateCase(c, others);
+      out.push(r);
+      await journal?.put(key, strip(r, c));
+    } catch (e) { c.error = `erreur pendant l’analyse : ${e.message}`; } // non mémorisé : refait à la reprise
   }
-  return out;
+  return { results: out, resumed };
 }

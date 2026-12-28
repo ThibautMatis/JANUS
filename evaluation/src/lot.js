@@ -90,9 +90,6 @@ export function casesOf(rows) {
 }
 
 const filesKey = c => (c.reads || []).map(f => pathOf(f)).sort().join('\n');
-/** Même prélèvement : même numéro, ou exactement les mêmes fichiers (« AB123-01 » et « AB123-01-001 »). */
-export const sameSample = (a, b) => plain(a.id) === plain(b.id) || (filesKey(a) !== '' && filesKey(a) === filesKey(b));
-
 /**
  * Cas ayant servi à mettre JANUS au point, donnés par numéro de ligne (« 12, 15-18 ») ou de prélèvement :
  * marque c.development et renvoie les entrées qui ne correspondent à aucune ligne.
@@ -117,7 +114,8 @@ export function markDevelopment(cases, text) {
 export function markDuplicates(cases) {
   const keyOf = c => `${c.gene}|${c.variant ? `${c.variant.pos}:${c.variant.del}>${c.variant.ins}` : 'aucun'}`;
   const valid = cases.filter(c => !c.error && !c.excluded);
-  // Lignes d'un même prélèvement, retrouvées par le numéro ou par les fichiers.
+  // Lignes d'un même prélèvement, retrouvées par le numéro ou par les fichiers, si ce sont
+  // exactement les mêmes (« AB123-01 » et « AB123-01-001 »).
   const index = new Map();
   const labels = c => [`n|${plain(c.id)}`, ...(filesKey(c) ? [`f|${filesKey(c)}`] : [])];
   for (const c of valid) for (const l of labels(c)) { if (!index.has(l)) index.set(l, []); index.get(l).push(c); }
@@ -138,7 +136,11 @@ export function markDuplicates(cases) {
 const pathOf = f => f.path || f.webkitRelativePath || f.name;
 const baseName = f => plain(f.name).replace(/\.(ab1|abi)$/, '');
 const folderOf = f => plain(pathOf(f).split('/').slice(0, -1).join('/'));
-const namesGene = (f, gene) => new RegExp(`(?<![a-z0-9])${plain(gene)}(?![a-z0-9])`).test(baseName(f));
+const genePatterns = new Map();
+const namesGene = (f, gene) => {
+  if (!genePatterns.has(gene)) genePatterns.set(gene, new RegExp(`(?<![a-z0-9])${plain(gene)}(?![a-z0-9])`));
+  return genePatterns.get(gene).test(baseName(f));
+};
 
 const SHORT = 5; // début du numéro de prélèvement, toujours présent dans le nom des fichiers
 /** « AB123-03-001 » → ab123 et [3, 1] ; « ABC123-1 » → abc123 et [1]. */
@@ -178,9 +180,14 @@ export function matchFiles(cases, files, otherGenes = []) {
   const ids = [...new Set(cases.map(c => c.id).filter(Boolean))];
   // Fichiers rangés par début de numéro, pour ne pas relire tout le partage à chaque ligne.
   const byPrefix = new Map(ids.map(id => [prefixOf(id), []]));
+  const idsByPrefix = Map.groupBy(ids, prefixOf);
+  const byName = new Map();
   for (const f of files) {
-    const text = `${folderOf(f)}/${baseName(f)}`;
-    for (const [p, list] of byPrefix) if (text.includes(p)) list.push(f);
+    // Chaque mot du chemin est cherché dans l'index : un seul passage par fichier, même sur un très grand lot.
+    const words = new Set([...`${folderOf(f)}/${baseName(f)}`.matchAll(/(?<![a-z0-9])[a-z0-9]+/g)].map(m => m[0].slice(0, SHORT)));
+    for (const w of words) byPrefix.get(w)?.push(f);
+    if (!byName.has(baseName(f))) byName.set(baseName(f), []);
+    byName.get(baseName(f)).push(f);
   }
   const used = new Set();
   for (const c of cases) {
@@ -189,7 +196,7 @@ export function matchFiles(cases, files, otherGenes = []) {
     if (c.error || c.excluded) continue;
     if (c.files.length) {
       for (const name of c.files) {
-        const f = files.filter(x => baseName(x) === baseName({ name }));
+        const f = byName.get(baseName({ name })) ?? [];
         if (f.length === 1) c.reads.push(f[0]);
         else c.error = f.length ? `plusieurs fichiers nommés ${name}` : `fichier ${name} introuvable`;
       }
@@ -199,7 +206,7 @@ export function matchFiles(cases, files, otherGenes = []) {
         .filter(({ f }) => !c.gene || namesGene(f, c.gene) || ![...genes].some(g => g !== c.gene && namesGene(f, g)));
       const pick = k => links.filter(x => x.link === k).map(x => x.f);
       // Autres prélèvements auxquels un fichier au numéro incomplet pourrait aussi appartenir.
-      const twins = ids.filter(id => id !== c.id && prefixOf(id) === prefixOf(c.id) && pick('début').some(f => linkOf(id, baseName(f)) ?? linkOf(id, folderOf(f))));
+      const twins = idsByPrefix.get(prefixOf(c.id)).filter(id => id !== c.id && pick('début').some(f => linkOf(id, baseName(f)) ?? linkOf(id, folderOf(f))));
       c.reads = pick('complet');
       if (!c.reads.length && pick('début').length) {
         if (twins.length) c.error = `le nom des fichiers ne permet pas de distinguer ${[c.id, ...twins].join(' et ')} : préciser la colonne « Fichiers »`;
