@@ -300,3 +300,74 @@ test('substitution vue seulement dans la zone décalée de la Reverse, T net sur
     assert.deepEqual(merged.map(m => `${m.names.g.split(':')[1]} ${m.status}`), [`g.${p + 4}_${p + 13}del confirmé F/R`]);
   }
 });
+
+test('substitution confirmée + faux doubles pics contigus sur une seule lecture (cas BRCA2 c.7977-7C>G) : pas de delins', () => {
+  const ctx = 'GCATTTTTGTTTTCACTTTTAGATATGATACG';
+  const s0 = randomSeq(6000, rng(43));
+  const seq = s0.slice(0, 2279) + ctx + s0.slice(2279 + ctx.length);
+  const ref = buildReference({ accession: 'NG_S.1', seq });
+  const p = 2279 + ctx.indexOf('CACTTTTAG') + 2; // C>G, précédé de C et A
+  const wt = seq.slice(1849, 2650), i = p - 1849;
+  const mut = wt.slice(0, i) + 'G' + wt.slice(i + 1);
+  for (const seed of [2, 3, 4]) {
+    const F = simulate([wt.slice(30), mut.slice(30)], [0.5, 0.5], { length: 650, seed });
+    const R = simulate([revcomp(wt).slice(30), revcomp(mut).slice(30)], [0.5, 0.5], { length: 650, seed: seed + 50 });
+    F.name = 'F'; R.name = 'R';
+    // Forward : chaque pic déborde sur son voisin (A sous le C, C sous le A).
+    for (const [d, b] of [[-2, 'A'], [-1, 'C']]) {
+      const at = F.positions[i - 30 + d], top = Math.max(...'ACGT'.split('').map(x => F.traces[x][at]));
+      for (let x = at - 10; x <= at + 10; x++) F.traces[b][x] += 0.45 * top * Math.exp(-((x - at) ** 2) / 13.5);
+    }
+    const merged = mergeCalls([F, R].map(r => analyzeRead(r, ref)), ref);
+    assert.deepEqual(merged.map(m => `${m.names.g.split(':')[1]} ${m.status}`),
+      [`g.${p - 1}_${p}delinsAC non retrouvé sur l’autre lecture`, `g.${p + 1}C>G confirmé F/R`]);
+  }
+});
+
+test('délétion nette sur une lecture, pics mal segmentés sur l’autre (cas BRCA2 c.1929del) : pas de delins', () => {
+  const ctx = 'CTTCTGTGAAAAGAAGCTGTTCACAGAATGATT';
+  const s0 = randomSeq(6000, rng(47));
+  const seq = s0.slice(0, 2279) + ctx + s0.slice(2279 + ctx.length);
+  const ref = buildReference({ accession: 'NG_S.1', seq });
+  const p = 2279 + ctx.indexOf('GAAAAG'); // G supprimé
+  const wt = seq.slice(1849, 2650), i = p - 1849, mut = wt.slice(0, i) + wt.slice(i + 1);
+  let misread = 0;
+  for (let seed = 2; seed < 8; seed++) {
+    const F = simulate([wt.slice(30), mut.slice(30)], [0.5, 0.5], { length: 650, seed });
+    const R = simulate([revcomp(wt).slice(30), revcomp(mut).slice(30)], [0.5, 0.5], { length: 650, seed: seed + 50 });
+    // Forward : le séquenceur oublie un pic après la rupture et en ajoute un autour d'elle.
+    const at = i - 30;
+    F.positions.splice(at + 15, 1);
+    F.positions.splice(at, 0, Math.round((F.positions[at - 1] + F.positions[at]) / 2));
+    F.bases = F.positions.map(x => [...'ACGT'].reduce((b, y) => (F.traces[y][x] > F.traces[b][x] ? y : b), 'A')).join('');
+    F.name = 'F'; R.name = 'R';
+    const results = [F, R].map(r => analyzeRead(r, ref));
+    if (results[0].variants.some(v => v.type === 'delins')) misread++;
+    const indels = mergeCalls(results, ref).filter(m => m.type !== 'snv');
+    assert.deepEqual(indels.map(m => `${m.names.g.split(':')[1]} ${m.status}`), [`g.${p + 1}del confirmé F/R`]);
+  }
+  assert.ok(misread >= 3, `la Forward seule doit reproduire la fausse delins (${misread}/6)`);
+});
+
+test('substitution isolée en zone propre, début de lecture brouillé (cas CDH1 c.759C>T) : appelée quand même', () => {
+  // Pics parasites plus hauts que le signal sur les 40 premières bases : la part de l'allèle 2 estimée sur
+  // toute la lecture est fausse, et ne doit pas faire écarter un double pic net 200 bases plus loin.
+  const p = 2330, ref = REF.seq[p - 1], alt = { A: 'G', G: 'A', C: 'T', T: 'C' }[ref];
+  const wt = amplicon(), mut = amplicon([{ g: p, del: 1, ins: alt }]);
+  for (let seed = 1; seed <= 6; seed++) {
+    const reads = [[wt, mut], [revcomp(wt), revcomp(mut)]].map((x, k) => {
+      const r = simulate(x.map(s => s.slice(100)), [0.65, 0.35], { seed: seed * 2 + k, length: 600, heightVar: 0.1 });
+      const rand = rng(seed * 100 + k);
+      for (let i = 0; i < 40; i++) {
+        if (rand() < 0.3) continue;
+        const b = 'ACGT'[Math.floor(rand() * 4)], at = r.positions[i], height = 5000 + 3000 * rand();
+        for (let q = Math.max(0, at - 10); q <= at + 10; q++) r.traces[b][q] += height * Math.exp(-((q - at) ** 2) / 13.5);
+      }
+      r.name = 'FR'[k];
+      return r;
+    });
+    const merged = mergeCalls(reads.map(r => analyzeRead(r, REF)));
+    const hit = merged.find(m => m.pos === p - 1 && m.ins === alt);
+    assert.equal(hit?.status, 'confirmé F/R', `graine ${seed}`);
+  }
+});

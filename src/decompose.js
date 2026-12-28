@@ -158,6 +158,10 @@ export function analyzeRead(read, ref, options = {}) {
     v.names = hgvsNames(v, ref);
     variants.push(v);
   }
+  // Une substitution déjà comprise dans une délétion-insertion retenue de même longueur n'est pas répétée.
+  const inside = v => v.type === 'snv' && variants.some(d => d.type === 'delins' && d.del.length === d.ins.length
+    && d.pos <= v.pos && v.pos < d.pos + d.del.length && d.ins[v.pos - d.pos] === v.ins);
+  for (const v of variants.filter(inside)) variants.splice(variants.indexOf(v), 1);
   variants.sort((a, b) => a.pos - b.pos);
 
   const alignedRef = profAln.ops.filter(o => o.op !== 'I');
@@ -182,6 +186,8 @@ export function analyzeRead(read, ref, options = {}) {
     partial: partial ? { ...partial, names: hgvsNames(partial, ref) } : null,
     /** Score d'ajustement de la lecture sous l'hypothèse d'un allèle 2 portant `vars`. */
     explain: vars => model.fit(vars, model.A, model.B),
+    /** Gain d'une substitution jugée sur ses seuls pics, en zone propre (null sinon). */
+    isolatedGain: v => model.isolatedGain(v),
     /** Même score, restreint à [lo, hi) de la référence (évaluation locale, plus rapide). */
     explainAt: (vars, lo, hi) => model.fit(vars, lo, hi),
     reference: ref,
@@ -329,7 +335,7 @@ function makeModel({ ref, winStart, winEnd, seqCols, prof, reverse }) {
   }).sort((a, b) => a - b);
   const f = ratios.length ? Math.min(0.9, Math.max(0.1, ratios[Math.floor(ratios.length / 2)])) : 0.5;
 
-  const fit = (vars, lo, hi) => {
+  const fit = (vars, lo, hi, share = f) => {
     const alt = applyVariants(seq, vars, A, B);
     if (alt === null) return -Infinity;
     let score = 0;
@@ -340,7 +346,7 @@ function makeModel({ ref, winStart, winEnd, seqCols, prof, reverse }) {
       if (k < 0 || k >= alt.length) continue;
       const x = prof[seqCols[i].q], total = x.h.reduce((u, v) => u + v, 0) || 1;
       for (let c = 0; c < 4; c++) {
-        const e = (DNA[c] === seq[t] ? 1 - f : 0) + (DNA[c] === alt[k] ? f : 0);
+        const e = (DNA[c] === seq[t] ? 1 - share : 0) + (DNA[c] === alt[k] ? share : 0);
         // Écart logarithmique : un pic net mais plus petit qu'attendu pèse plus qu'en écart quadratique.
         score -= Math.abs(Math.log((x.h[c] / total + 0.05) / (e + 0.05)));
       }
@@ -356,7 +362,45 @@ function makeModel({ ref, winStart, winEnd, seqCols, prof, reverse }) {
       return k >= 0 && k < alt.length ? alt[k] : null;
     };
   };
-  return { fit, predict, colOf, f, A, B };
+  /**
+   * Gain d'ajustement d'une substitution lue dans une zone propre, jugée sur ses seuls pics, ou null si la
+   * zone ne l'est pas. Rien n'y est décalé : ni les autres variants de la lecture, ni la part de l'allèle 2
+   * estimée sur toute la lecture (que des pics parasites en début de lecture suffisent à fausser) ne doivent
+   * intervenir. Un hétérozygote y est attendu à parts égales.
+   */
+  const isolatedGain = v => {
+    if (v.type !== 'snv' || isolated(seqCols, prof, colOf.get(v.pos)) === null) return null;
+    return fit([v], v.pos, v.pos + 1, 0.5) - fit([], v.pos, v.pos + 1, 0.5);
+  };
+  // Double pic net en zone propre ; s'il y a d'autres doubles pics autour (bruit), il doit être presque à
+  // parts égales pour s'en distinguer. Si un indel déjà retenu prédit cette base à cet endroit, le double
+  // pic vient du décalage (allèle muté faible) et non d'une substitution.
+  const isolatedSnv = (v, kept = []) => {
+    const indels = kept.filter(k => k.del.length !== k.ins.length);
+    if (indels.length && predict(indels)(v.pos) === v.ins) return false;
+    const gain = isolatedGain(v);
+    return gain !== null && gain >= (isolated(seqCols, prof, colOf.get(v.pos)) ? 2.5 : 1);
+  };
+  return { fit, isolatedGain, isolatedSnv, predict, colOf, f, A, B };
+}
+
+/**
+ * La colonne i est-elle entourée d'une zone propre ? Dix bases lues de chaque côté, sans gap, dont le pic
+ * principal est partout la référence, avec au plus deux doubles pics (bruit sous un petit pic). Après un
+ * indel hétérozygote, au contraire, la plupart des bases sont doubles. Retourne le nombre de doubles pics
+ * voisins, ou null si la zone n'est pas propre.
+ */
+function isolated(seqCols, prof, i, side = 10) {
+  if (i === undefined || i < side || i + side >= seqCols.length || seqCols[i].t === null) return null;
+  let double = 0;
+  for (let j = i - side; j <= i + side; j++) {
+    const c = seqCols[j];
+    if (c.t !== seqCols[i].t + j - i) return null;
+    if (j === i) continue;
+    if (prof[c.q].primary !== c.ref) return null;
+    if (c.mixed) double++;
+  }
+  return double <= 2 ? double : null;
 }
 
 /**
@@ -614,13 +658,24 @@ function refitIndels(calls, { ref, winStart, seqCols, prof, reverse, opt, model 
     for (const v of best.vars) kept.push(addCall(v));
   }
 
+  // Double pic isolé dans une zone propre : c'est une substitution, même si une étape précédente l'a perdue
+  // (allèle 2 mal aligné près d'une extrémité brouillée, appels effacés par un faux décalage).
+  // Sauf si toute la lecture est décalée : l'allèle muté, faible, y laisse des doubles pics épars.
+  seqCols.forEach((c, i) => {
+    if (partial || !c.mixed || i < opt.edge || i + opt.edge >= seqCols.length) return;
+    const x = prof[c.q];
+    if (c.ref !== x.primary && c.ref !== x.secondary) return;
+    const v = normalize(seq, { pos: winStart + c.t, del: c.ref, ins: c.ref === x.primary ? x.secondary : x.primary });
+    if (!calls.has(variantKey(v)) && model.isolatedSnv(v, kept)) addCall(v);
+  });
+
   // SNV de l'allèle 2 : conservés seulement s'ils améliorent l'ajustement, compte tenu des indels
   // retenus (en aval d'un indel, les discordances de séparation imitent des SNV).
   for (const c of [...calls.values()]) {
     if (c.type !== 'snv' || c.alleles.includes(1)) continue;
     const others = kept.filter(k => k !== c);
     const gain = fit([...others, c], c.pos - 10, c.pos + 11) - fit(others, c.pos - 10, c.pos + 11);
-    if (gain < 1) calls.delete(c.key);
+    if (gain < 1 && !model.isolatedSnv(c, others)) calls.delete(c.key);
   }
 
   return partial;
@@ -766,6 +821,8 @@ export function modelSupport(r, v, seq) {
   if (r.partial && v.type === 'snv') own.push(r.partial); // lecture entièrement décalée : le décalage fait partie du modèle
   const base = r.explain(own);
   const gains = [v, mirrorOf(v, seq)].filter(Boolean).map(x => r.explain([...own, x]) - base);
+  const alone = v.type === 'snv' ? r.isolatedGain?.(v) ?? null : null;
+  if (alone !== null) gains.push(alone);
   return Math.max(...gains);
 }
 
@@ -778,7 +835,15 @@ export function modelSupport(r, v, seq) {
 export function mergeCalls(results, ref = null) {
   const merged = new Map();
   for (const r of results) {
-    for (const v of r.variants) {
+    // Substitutions contiguës réunies par une lecture : comparées base par base à l'autre lecture, puis
+    // réunies à nouveau par joinNeighbours si les lectures concordent.
+    const split = v => (r.reference && v.genotype === 'hétérozygote' && v.type === 'delins' && v.del.length === v.ins.length
+      && [...v.del].every((b, i) => b !== v.ins[i])
+      ? [...v.del].map((b, i) => {
+        const x = { ...v, pos: v.pos + i, del: b, ins: v.ins[i], type: 'snv' };
+        return { ...x, key: variantKey(x), names: hgvsNames(x, r.reference) };
+      }) : [v]);
+    for (const v of r.variants.flatMap(split)) {
       const m = merged.get(v.key) || { ...v, reads: [], strands: new Set(), supportedBy: [] };
       m.reads.push({ name: r.name, strand: r.strand, genotype: v.genotype, alleleFraction: v.alleleFraction, evidence: v.evidence, flags: v.flags, readBase: v.readBase, result: r });
       m.strands.add(r.strand);
@@ -792,6 +857,17 @@ export function mergeCalls(results, ref = null) {
   // qui explique le mieux l'ensemble des lectures informatives.
   const net = v => v.ins.length - v.del.length;
   const indels = [...merged.values()].filter(m => m.type !== 'snv');
+  // Les lectures qui avaient choisi l'autre placement soutiennent le placement retenu.
+  const absorb = (winner, v) => {
+    for (const x of v.reads) {
+      if (!winner.reads.some(w => w.result === x.result)) {
+        winner.reads.push({ ...x, flags: [...x.flags, `placement initial ${x.result.variants.find(y => y.key === v.key)?.names.g.split(':')[1] ?? ''}`] });
+        winner.strands.add(x.strand);
+      }
+    }
+    merged.delete(v.key);
+  };
+  if (seq) preferSimpleIndels(merged, indels, absorb);
   for (const a of indels) {
     if (!merged.has(a.key)) continue;
     const rivals = indels.filter(b => merged.has(b.key) && net(b) === net(a) && Math.abs(b.pos - a.pos) <= 10);
@@ -803,16 +879,7 @@ export function mergeCalls(results, ref = null) {
     }, 0);
     const scored = rivals.map(v => ({ v, score: total(v) })).sort((x, y) => y.score - x.score);
     const winner = scored[0].v;
-    for (const { v } of scored.slice(1)) {
-      // Les lectures qui avaient choisi l'autre placement soutiennent le placement retenu.
-      for (const x of v.reads) {
-        if (!winner.reads.some(w => w.result === x.result)) {
-          winner.reads.push({ ...x, flags: [...x.flags, `placement initial ${x.result.variants.find(y => y.key === v.key)?.names.g.split(':')[1] ?? ''}`] });
-          winner.strands.add(x.strand);
-        }
-      }
-      merged.delete(v.key);
-    }
+    for (const { v } of scored.slice(1)) absorb(winner, v);
   }
 
   // Un indel et sa forme miroir (délétion de X / duplication de X au même endroit) expliquent le même
@@ -835,7 +902,7 @@ export function mergeCalls(results, ref = null) {
   }
 
   if (ref) resolveRepeatRegions(merged, results, ref);
-  if (ref) joinNeighbours(merged, ref);
+  if (ref) joinNeighbours(merged, ref, results);
   if (ref) splitNeighbours(merged, results, ref);
 
   const out = [];
@@ -861,14 +928,56 @@ export function mergeCalls(results, ref = null) {
 }
 
 /**
+ * Délétion-insertion appelée par une lecture, indel simple de même bilan appelé par l'autre, au même
+ * endroit : autour d'une rupture, le séquenceur peut ajouter ou oublier un pic ; la lecture concernée est
+ * alors décalée sur quelques bases et son indel, simple, s'écrit à tort en délétion-insertion (ex. BRCA2
+ * c.1929del, net sur la Reverse, lu c.1934_1944delinsAGAAGCTGTT sur la Forward). L'ajustement de cette
+ * lecture ne peut pas servir d'arbitre : c'est elle qui est décalée. On suit donc la lecture la plus
+ * fidèle à son propre appel ; l'indel simple l'emporte s'il s'agit de celle qui l'a appelé.
+ */
+function preferSimpleIndels(merged, indels, absorb) {
+  const net = v => v.ins.length - v.del.length, end = v => v.pos + v.del.length;
+  // « Indel + une substitution » (splitSnvFromIndel) : jugé à part, substitution comprise, par splitNeighbours.
+  for (const d of indels.filter(m => m.type === 'delins' && net(m) !== 0 && !splitSnvFromIndel(m))) {
+    const near = indels.filter(s => s.type !== 'delins' && merged.has(s.key) && net(s) === net(d)
+      && s.pos <= end(d) + 10 && end(s) >= d.pos - 10);
+    for (const s of near) {
+      const lo = Math.min(d.pos, s.pos) - 30, hi = Math.max(end(d), end(s)) + 30;
+      const fit = (x, v) => {
+        const own = x.result.variants.filter(y => y.genotype === 'hétérozygote' && (end(y) < lo + 20 || y.pos > hi - 20));
+        return x.result.explainAt([...own, v], lo, hi);
+      };
+      const simple = s.reads.filter(x => x.result.explainAt && !d.reads.some(y => y.result === x.result));
+      const complex = d.reads.filter(x => x.result.explainAt);
+      if (!simple.length || !complex.length) continue;
+      const best = Math.max(...simple.map(x => fit(x, s)));
+      if (simple.every(x => fit(x, s) > fit(x, d)) && best >= Math.max(...complex.map(x => fit(x, d)))) { absorb(s, d); break; }
+    }
+  }
+}
+
+/**
  * Événements hétérozygotes voisins du même allèle, décrits ensemble quand c'est plus juste : contigus
  * (aucune base intacte entre eux) → une délétion-insertion (HGVS ; ex. c.100A>T + c.101C>G →
  * c.100_101delinsTG) ; ou équivalents à un seul variant simple → ce variant. Des événements séparés par
  * au moins une base intacte et sans écriture simple commune restent décrits séparément (ex. un
  * polymorphisme en cis à 2 nt d'une délétion : splitNeighbours).
+ * Des substitutions contiguës ne sont réunies que si les lectures concordent : quand une lecture montre
+ * l'une et contredit l'autre, elles ne sont pas sur le même allèle (l'une est souvent la traînée d'un pic
+ * voisin). Ex. BRCA2 c.7977-7C>G, vraie sur les deux brins, ne doit pas absorber deux faux doubles pics de
+ * la Forward en c.7977-9_7977-7delinsACG « confirmé F/R ».
  */
-function joinNeighbours(merged, ref) {
+function joinNeighbours(merged, ref, results = []) {
   const seq = ref.seq;
+  // Une substitution contredite par une lecture : même seuil que « non retrouvé sur l'autre lecture ».
+  const shows = (r, m) => m.reads.some(x => x.result === r);
+  const contradicts = (r, m) => {
+    if (shows(r, m) || !r.explain) return false;
+    const gain = modelSupport(r, m, seq);
+    return gain !== null && gain <= -1;
+  };
+  const concordant = g => g.some(m => m.type !== 'snv')
+    || !results.some(r => g.some(m => shows(r, m)) && g.some(m => contradicts(r, m)));
   const het = m => m.reads.every(x => x.genotype === 'hétérozygote') && (m.reads.length || m.supportedBy.length);
   const end = m => m.pos + m.del.length;
   const list = [...merged.values()].filter(het).sort((a, b) => a.pos - b.pos);
@@ -899,7 +1008,7 @@ function joinNeighbours(merged, ref) {
       for (let j = g.length; j > i + 1; j--) {
         const sub = g.slice(i, j), c = combine(sub);
         const contiguous = sub.every((m, k) => k === 0 || m.pos === end(sub[k - 1]));
-        if (c && (contiguous || c.type !== 'delins')) { taken = j - i; v = c; break; }
+        if (c && (contiguous || c.type !== 'delins') && concordant(sub)) { taken = j - i; v = c; break; }
       }
       if (v) groups.push({ g: g.slice(i, i + taken), v });
       i += taken;
