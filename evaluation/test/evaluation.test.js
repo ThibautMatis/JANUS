@@ -7,7 +7,7 @@ import { join, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { appLogicSource } from '../extract.js';
 import { parseDelimited, readTable } from '../src/table.js';
-import { cleanMutation, cleanGene, casesOf, linkOf, matchFiles, markDevelopment, markDuplicates } from '../src/lot.js';
+import { cleanMutation, cleanGene, casesOf, casesOfTables, place, linkOf, matchFiles, markDevelopment, markDuplicates } from '../src/lot.js';
 import { referenceProvider, prepareCase, evaluateLot, compareFiles } from '../src/run.js';
 import { wilson, targetedScore, blindScore, conflicts } from '../src/score.js';
 
@@ -75,6 +75,23 @@ test('cas ayant servi à la mise au point', () => {
   assert.deepEqual(markDevelopment(list, '3, 6-6\nab126-01 99'), ['99']);
   markDuplicates(list);
   assert.deepEqual(list.map(c => /mise au point/.test(c.excluded)), [true, true, false, false, true, true], 'le doublon d’un cas exclu l’est aussi');
+});
+
+test('plusieurs tableaux réunis', () => {
+  const rows = (head, ...lines) => parseDelimited([head, ...lines].join('\n'));
+  const tables = [{ name: '2021.csv', rows: rows(HEAD, 'AB123-01;X1;c.5del;Detecte', 'AB124-01;X1;c.5del;Detecte') },
+    { name: '2022.csv', rows: rows('Gene;Mutation;Statut detection;Indications;N° prelevement', 'X1;c.5del;Detecte;a;AB123-01', 'X1;c.5del;NonDetecte;a;AB125-01', 'X1;c.5del;NonDetecte;a;AB124-01') }];
+  const cases = casesOfTables(tables);
+  assert.deepEqual(cases.map(place), ['T1:2', 'T1:3', 'T2:2', 'T2:3', 'T2:4']);
+  assert.deepEqual(cases.map(c => c.id), ['AB123-01', 'AB124-01', 'AB123-01', 'AB125-01', 'AB124-01'], 'colonnes propres à chaque tableau');
+  for (const c of cases) c.variant = { pos: 4, del: 'A', ins: '' };
+  assert.throws(() => markDevelopment(cases, '3'), /préciser lequel.*T1:3/);
+  assert.deepEqual(markDevelopment(cases, 'T2:3-3, T3:2'), ['T3:2']);
+  markDuplicates(cases);
+  assert.deepEqual(cases.map(c => c.excluded), [null, null, 'doublon de la ligne T1:2', 'a servi à la mise au point de JANUS', null]);
+  assert.match(cases[4].error, /contradictoires.*T1:3, T2:4/);
+  assert.equal(place(casesOfTables(tables.slice(0, 1))[0]), '2', 'un seul tableau : numéros de ligne seuls');
+  assert.throws(() => casesOfTables([tables[0], { name: 'vide.csv', rows: [] }]), /vide\.csv : tableau vide/);
 });
 
 test('association des fichiers par le numéro de prélèvement', () => {

@@ -89,16 +89,33 @@ export function casesOf(rows) {
   return cases;
 }
 
+/**
+ * Réunit plusieurs tableaux [{ name, rows }], chacun avec ses propres colonnes, en une seule liste de cas.
+ * c.table = { rank, name } ; rank vaut 0 pour un tableau seul, sinon 1, 2… (« T1 », « T2 » à l'écran).
+ */
+export function casesOfTables(tables) {
+  return tables.flatMap(({ name, rows }, i) => {
+    try { return casesOf(rows).map(c => ({ ...c, table: { rank: tables.length > 1 ? i + 1 : 0, name } })); } catch (e) { throw new Error(tables.length > 1 ? `${name} : ${e.message}` : e.message); }
+  });
+}
+const rankOf = c => c.table?.rank ?? 0;
+/** Repère d'une ligne : « 12 », ou « T2:12 » s'il y a plusieurs tableaux. */
+export const place = c => (rankOf(c) ? `T${rankOf(c)}:${c.line}` : String(c.line));
+export const byPlace = (a, b) => rankOf(a) - rankOf(b) || a.line - b.line;
+
 const filesKey = c => (c.reads || []).map(f => pathOf(f)).sort().join('\n');
 /**
- * Cas ayant servi à mettre JANUS au point, donnés par numéro de ligne (« 12, 15-18 ») ou de prélèvement :
+ * Cas ayant servi à mettre JANUS au point, donnés par numéro de ligne (« 12, 15-18 », ou « T2:12 » s'il y a
+ * plusieurs tableaux) ou de prélèvement :
  * marque c.development et renvoie les entrées qui ne correspondent à aucune ligne.
  */
 export function markDevelopment(cases, text) {
-  const unknown = [];
+  const unknown = [], several = cases.some(rankOf);
   for (const entry of text.split(/[\s,;]+/).filter(Boolean)) {
-    const range = entry.match(/^(\d+)(?:-(\d+))?$/);
-    const hits = cases.filter(c => (range ? c.line >= Number(range[1]) && c.line <= Number(range[2] ?? range[1]) : plain(c.id) === plain(entry)));
+    const range = entry.match(/^(?:T(\d+):)?(\d+)(?:-(\d+))?$/i);
+    // Sans le tableau, un numéro de ligne désignerait une ligne différente dans chacun.
+    if (range && several && !range[1]) throw new Error(`cas de mise au point « ${entry} » : plusieurs tableaux sont choisis, préciser lequel, par exemple T1:${entry}`);
+    const hits = cases.filter(c => (range ? rankOf(c) === Number(range[1] ?? 0) && c.line >= Number(range[2]) && c.line <= Number(range[3] ?? range[2]) : plain(c.id) === plain(entry)));
     if (!hits.length) unknown.push(entry);
     for (const c of hits) c.development = true;
   }
@@ -125,11 +142,11 @@ export function markDuplicates(cases) {
     return [c, [...group].filter(o => o.gene === c.gene)];
   }));
   for (const c of valid) {
-    const group = siblings.get(c), same = group.filter(o => keyOf(o) === keyOf(c)).sort((a, b) => a.line - b.line);
+    const group = siblings.get(c), same = group.filter(o => keyOf(o) === keyOf(c)).sort(byPlace);
     c.known.push(...group.filter(o => o.expected === 'présent' && o.variant && keyOf(o) !== keyOf(c)).map(o => o.mutation));
     if (same.some(o => o.development)) c.excluded = 'a servi à la mise au point de JANUS';
-    else if (new Set(same.map(o => o.expected)).size > 1) c.error = `statuts contradictoires pour la même mutation : lignes ${same.map(o => o.line).join(', ')}`;
-    else if (same[0] !== c) c.excluded = `doublon de la ligne ${same[0].line}`;
+    else if (new Set(same.map(o => o.expected)).size > 1) c.error = `statuts contradictoires pour la même mutation : lignes ${same.map(place).join(', ')}`;
+    else if (same[0] !== c) c.excluded = `doublon de la ligne ${place(same[0])}`;
   }
 }
 

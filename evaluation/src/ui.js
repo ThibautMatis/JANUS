@@ -2,7 +2,7 @@
 
 import { NAME, releaseLabel } from '../../src/version.js';
 import { readTable } from './table.js';
-import { casesOf, matchFiles, markDevelopment, markDuplicates } from './lot.js';
+import { casesOfTables, place, byPlace, matchFiles, markDevelopment, markDuplicates } from './lot.js';
 import { referenceProvider, prepareCase, throttleNcbi, evaluateLot, captures, compareFiles } from './run.js';
 import { openJournal } from './journal.js';
 import { targetedScore, blindScore, byType, decoyScore, extraCalls, isDiscordant, conflicts } from './score.js';
@@ -10,7 +10,7 @@ import { targetedScore, blindScore, byType, decoyScore, extraCalls, isDiscordant
 throttleNcbi();
 const $ = id => document.getElementById(id);
 const GENES = ['BRCA1', 'BRCA2', 'PALB2', 'RAD51C', 'RAD51D', 'PTEN', 'CDH1', 'MSH2', 'MSH6', 'MLH1'];
-const lot = { files: [], genbank: [], table: null, cases: [], results: [], stop: false, running: false, date: null };
+const lot = { files: [], genbank: [], tables: [], cases: [], results: [], stop: false, running: false, date: null };
 
 function el(tag, props = {}, ...children) {
   const node = document.createElement(tag);
@@ -89,13 +89,21 @@ $('folderInput').addEventListener('change', e => {
 });
 $('development').addEventListener('change', () => resetLot());
 $('table').addEventListener('change', async e => {
-  lot.table = null;
+  const files = [...e.target.files].sort((a, b) => a.name.localeCompare(b.name, 'fr', { numeric: true }));
+  lot.tables = [];
   resetLot();
-  if (!e.target.files[0]) return;
+  $('tableStatus').hidden = true;
+  if (!files.length) return;
   try {
-    lot.table = await readTable(e.target.files[0]);
-    status('tableStatus', plural(casesOf(lot.table).length, 'ligne lue', 'lignes lues') + '.');
-  } catch (err) { lot.table = null; status('tableStatus', `Tableau refusé : ${err.message}.`, true); }
+    const tables = [];
+    for (const f of files) {
+      try { tables.push({ name: f.name, rows: await readTable(f) }); } catch (err) { throw new Error(files.length > 1 ? `${f.name} : ${err.message}` : err.message); }
+    }
+    const cases = casesOfTables(tables), count = n => plural(n, 'ligne lue', 'lignes lues');
+    lot.tables = tables;
+    status('tableStatus', files.length === 1 ? `${count(cases.length)}.`
+      : [...tables.map((t, i) => `T${i + 1} : ${t.name}, ${count(cases.filter(c => c.table.rank === i + 1).length)}.`), `Total : ${count(cases.length)}.`].join('\n'));
+  } catch (err) { status('tableStatus', `${files.length > 1 ? 'Tableaux refusés' : 'Tableau refusé'} : ${err.message}.`, true); }
   updateButtons();
 });
 
@@ -108,7 +116,7 @@ function resetLot() {
   updateButtons();
 }
 function updateButtons() {
-  $('check').disabled = lot.running || !lot.files.length || !lot.table;
+  $('check').disabled = lot.running || !lot.files.length || !lot.tables.length;
   $('run').disabled = lot.running || !lot.cases.some(c => !c.error && !c.excluded);
   for (const id of ['folder', 'table', 'development', 'forget']) $(id).disabled = lot.running;
 }
@@ -123,11 +131,11 @@ $('check').addEventListener('click', async () => {
   try {
     const texts = [];
     for (const g of lot.genbank) texts.push(await (g.getFile ? await g.getFile() : g).text());
-    const cases = casesOf(lot.table);
+    const cases = casesOfTables(lot.tables);
+    lot.unknown = markDevelopment(cases, $('development').value);
     const unused = matchFiles(cases, lot.files, GENES);
     const getReference = referenceProvider(texts);
-    for (const [i, c] of cases.entries()) await prepareCase(c, getReference, t => status('checkStatus', `Ligne ${i + 1} sur ${cases.length}. ${t}`));
-    lot.unknown = markDevelopment(cases, $('development').value);
+    for (const [i, c] of cases.entries()) await prepareCase(c, getReference, t => status('checkStatus', `Ligne ${nb(i + 1)} sur ${nb(cases.length)}. ${t}`));
     markDuplicates(cases);
     lot.cases = cases;
     renderCheck(cases, unused);
@@ -149,8 +157,8 @@ function renderCheck(cases, unused) {
   ].filter(Boolean).join('\n'));
   const rank = c => (c.error ? 0 : c.warnings?.length ? 1 : c.excluded ? 3 : 2);
   $('checkResult').replaceChildren(
-    table(['Ligne', 'Prélèvement', 'Gène', 'Mutation', 'Attendu', 'Fichiers', 'Contrôle'], cases.slice().sort((a, b) => rank(a) - rank(b) || a.line - b.line).map(c => [
-      c.line, c.id, c.gene, el('span', { class: 'mono' }, c.name || c.mutation || c.raw || '—'), EXPECTED[c.expected] ?? '—',
+    table(['Ligne', 'Prélèvement', 'Gène', 'Mutation', 'Attendu', 'Fichiers', 'Contrôle'], cases.slice().sort((a, b) => rank(a) - rank(b) || byPlace(a, b)).map(c => [
+      place(c), c.id, c.gene, el('span', { class: 'mono' }, c.name || c.mutation || c.raw || '—'), EXPECTED[c.expected] ?? '—',
       el('span', { class: 'files' }, (c.reads || []).map(f => f.name).join('\n') || '—'),
       c.error ? [tag('à corriger', 'bad'), el('div', { class: 'note' }, c.error)]
         : c.excluded ? [tag('écarté', ''), el('div', { class: 'note' }, c.excluded)]
@@ -237,6 +245,7 @@ function renderResults() {
   const bad = R.filter(isDiscordant), extras = extraCalls(R);
   const out = [];
   out.push(el('p', { class: 'note' }, `${NAME} ${releaseLabel()}, paramètres par défaut · évaluation du ${lot.date.toLocaleDateString('fr-FR')} · ${plural(R.length, 'cas évalué', 'cas évalués')}, ${plural(errors.length, 'ligne à corriger', 'lignes à corriger')}, ${plural(excluded.length, 'ligne écartée', 'lignes écartées')}${lot.stop ? ' · évaluation arrêtée avant la fin' : ''}`));
+  if (lot.tables.length > 1) out.push(el('p', { class: 'note' }, `Tableaux réunis : ${lot.tables.map((x, i) => `T${i + 1} = ${x.name}`).join(', ')}.`));
 
   out.push(el('h3', {}, 'Avec la mutation recherchée'),
     table(['Indicateur', 'Résultat', 'Intervalle à 95 %', 'Calcul'], [
@@ -289,7 +298,7 @@ function renderResults() {
   if (mixed.length) out.push(el('h3', {}, `Lectures contradictoires (${mixed.length})`),
     el('p', { class: 'note' }, `Sur un même brin, une lecture montre la mutation et une autre ne la montre pas. Le verdict de ${NAME} est gardé, mais vérifiez que tous ces fichiers viennent du même prélèvement.`),
     table(['Ligne', 'Prélèvement', 'Gène', 'Mutation', 'Attendu', 'Mutation recherchée', 'Lectures'], mixed.map(r =>
-      [r.line, r.id, r.gene, el('span', { class: 'mono' }, r.mutation), EXPECTED[r.expected], label(TARGETED, r.targeted), readLines(r)])));
+      [place(r.case), r.id, r.gene, el('span', { class: 'mono' }, r.mutation), EXPECTED[r.expected], label(TARGETED, r.targeted), readLines(r)])));
 
   if (extras.length) out.push(el('h3', {}, 'Autres variants appelés'),
     el('p', { class: 'note' }, 'Un variant revu dans plusieurs prélèvements est souvent un polymorphisme. Les autres sont à relire.'),
@@ -297,9 +306,9 @@ function renderResults() {
 
   out.push(el('h3', {}, 'Tous les cas'),
     table(['Ligne', 'Prélèvement', 'Gène', 'Mutation', 'Attendu', 'Mutation recherchée', 'Sans l’indiquer', 'Lectures'], R.map(r =>
-      [r.line, r.id, r.gene, el('span', { class: 'mono' }, r.mutation || '—'), EXPECTED[r.expected], label(TARGETED, r.targeted), label(BLIND, r.blind), readLines(r)])));
+      [place(r.case), r.id, r.gene, el('span', { class: 'mono' }, r.mutation || '—'), EXPECTED[r.expected], label(TARGETED, r.targeted), label(BLIND, r.blind), readLines(r)])));
   if (errors.length || excluded.length) out.push(el('h3', {}, 'Lignes non évaluées'),
-    table(['Ligne', 'Prélèvement', 'Gène', 'Mutation', 'Raison'], [...errors, ...excluded].map(c => [c.line, c.id, c.gene, el('span', { class: 'mono' }, c.raw), withNames(`${c.error ? 'à corriger' : 'écartée'} : ${c.error || c.excluded}`)])));
+    table(['Ligne', 'Prélèvement', 'Gène', 'Mutation', 'Raison'], [...errors, ...excluded].map(c => [place(c), c.id, c.gene, el('span', { class: 'mono' }, c.raw), withNames(`${c.error ? 'à corriger' : 'écartée'} : ${c.error || c.excluded}`)])));
   $('results').replaceChildren(...out.filter(x => x !== ''));
   $('step-results').scrollIntoView({ behavior: 'smooth' });
 }
@@ -312,10 +321,10 @@ function csv(rows) {
   return '\uFEFF' + rows.map(r => r.map(cell).join(';')).join('\r\n');
 }
 $('export').addEventListener('click', () => {
-  const head = ['ligne', 'prelevement', 'gene', 'transcrit', 'mutation', 'type', 'attendu', 'mutation_recherchee', 'sans_l_indiquer', 'motif', 'appel', 'genotype', 'confirmation', 'fractions', 'autres_appels', 'lectures', 'version_janus', 'lectures_contradictoires'];
+  const head = ['ligne', 'prelevement', 'gene', 'transcrit', 'mutation', 'type', 'attendu', 'mutation_recherchee', 'sans_l_indiquer', 'motif', 'appel', 'genotype', 'confirmation', 'fractions', 'autres_appels', 'lectures', 'version_janus', 'lectures_contradictoires', 'tableau'];
   const rows = lot.results.map(r => [r.line, r.id, r.gene, r.transcript, r.mutation, r.type, EXPECTED[r.expected], r.targeted ? TARGETED[r.targeted][0] : '', BLIND[r.blind][0], r.reason, r.called, r.genotype, r.status, r.fractions,
-    r.extras.map(x => `${x.name} (${x.status})`).join(', '), [...r.reads.map(readText), ...r.failed.map(f => `lecture ignorée : ${withoutNames(f.reason)}`)].join(' | '), releaseLabel(), conflicts(r).map(x => (x === '+' ? 'Forward' : 'Reverse')).join(', ')]);
-  for (const c of lot.cases.filter(x => x.error || x.excluded)) rows.push([c.line, c.id, c.gene, c.transcript, c.raw, '', EXPECTED[c.expected] ?? '', 'non évalué', 'non évalué', withoutNames(c.error || c.excluded), '', '', '', '', '', '', releaseLabel()]);
+    r.extras.map(x => `${x.name} (${x.status})`).join(', '), [...r.reads.map(readText), ...r.failed.map(f => `lecture ignorée : ${withoutNames(f.reason)}`)].join(' | '), releaseLabel(), conflicts(r).map(x => (x === '+' ? 'Forward' : 'Reverse')).join(', '), r.case.table.name]);
+  for (const c of lot.cases.filter(x => x.error || x.excluded)) rows.push([c.line, c.id, c.gene, c.transcript, c.raw, '', EXPECTED[c.expected] ?? '', 'non évalué', 'non évalué', withoutNames(c.error || c.excluded), '', '', '', '', '', '', releaseLabel(), '', c.table.name]);
   const url = URL.createObjectURL(new Blob([csv([head, ...rows])], { type: 'text/csv;charset=utf-8' }));
   el('a', { href: url, download: 'evaluation_janus.csv' }).click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);

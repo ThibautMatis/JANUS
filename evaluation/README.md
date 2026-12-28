@@ -22,7 +22,8 @@ Ouvrir `evaluation-janus.html` dans Chrome ou Edge (double-clic), choisir le dos
 - **Même moteur** : `build.js` assemble les modules de `src/` et extrait de `src/app.js` le code du verdict. Un test échoue si ce code n'est plus à jour.
 - **Lignes à corriger** (non évaluées) : gène et mutation incohérents, base ou acide aminé de référence différents, fichiers introuvables ou ambigus, statuts contradictoires.
 - **Lignes écartées** : statut autre que détecté ou non détecté, événement de plusieurs exons, indel plus grand que ce que JANUS recherche, doublon, cas ayant servi à la mise au point (numéros saisis dans la page).
-- **Doublons** : même variant pour le même numéro de prélèvement, ou pour des numéros différents associés aux mêmes fichiers.
+- **Plusieurs tableaux** : choisis ensemble, ils forment une seule évaluation. Chacun garde ses colonnes et ses numéros de ligne, notés `T1:12`, `T2:12` ; l'export indique le nom du tableau.
+- **Doublons**, y compris d'un tableau à l'autre : même variant pour le même numéro de prélèvement, ou pour des numéros différents associés aux mêmes fichiers.
 - **Noms de fichiers** : absents de l'export CSV et de l'impression, car ils peuvent contenir un nom de patient.
 - **Lectures contradictoires** : signalées si, sur un même brin, une lecture montre la mutation et une autre non. Le verdict n'est pas modifié.
 - **Verdict contesté** : dans le détail d’un cas discordant ou non concluant, on peut choisir les `.ab1` ouverts dans JANUS. La page les compare par leur contenu à ceux de l’évaluation, analyse chaque fichier seul puis réuni aux autres, et affiche le signal mesuré à la position. Le texte obtenu ne contient aucun nom de fichier. Le verdict n’est pas modifié.
