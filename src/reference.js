@@ -83,14 +83,18 @@ export function listTranscripts(record) {
 }
 
 /**
- * Transcrit à proposer par défaut : MANE Select s'il est signalé (note du mRNA ou commentaire
- * de l'enregistrement), sinon le premier décrit (transcrit de référence de RefSeqGene).
+ * Transcrit à proposer par défaut, parmi ceux du gène de l'enregistrement : un NG_ décrit aussi les
+ * gènes voisins, parfois en premier (ZAR1L avant BRCA2). MANE Select s'il est signalé (note du mRNA ou
+ * commentaire de l'enregistrement), sinon le premier décrit (transcrit de référence de RefSeqGene).
+ * Gène : `gene`, sinon le symbole entre parenthèses dans le titre (« … (BRCA2), RefSeqGene … »).
  */
-export function preferredTranscript(record, transcripts) {
-  const tagged = transcripts.find(t => /MANE Select/i.test(t.note));
+export function preferredTranscript(record, transcripts, gene = record.definition?.match(/\(([A-Za-z0-9-]+)\)/)?.[1]) {
+  const own = transcripts.filter(t => gene && t.gene.toUpperCase() === gene.toUpperCase());
+  const list = own.length ? own : transcripts;
+  const tagged = list.find(t => /MANE Select/i.test(t.note));
   if (tagged) return tagged;
   const m = (record.comment || '').match(/MANE Select[^.;]*?(NM_\d+\.\d+)/i);
-  return transcripts.find(t => t.id === m?.[1]) || transcripts[0] || null;
+  return list.find(t => t.id === m?.[1]) || list[0] || null;
 }
 
 /** CDS (1-based, coordonnées du transcrit) d'un enregistrement NM_. */
@@ -241,7 +245,7 @@ export async function loadGene(gene, onProgress = () => {}) {
   }
   onProgress(`Chargement de ${entry.accession}…`);
   const ng = await fetchGenBank(entry.accession);
-  const transcript = preferredTranscript(ng, listTranscripts(ng));
+  const transcript = preferredTranscript(ng, listTranscripts(ng), symbol);
   if (transcript) onProgress(`Chargement du transcrit ${transcript.id}…`);
   return referenceFromRecord(ng, transcript?.id || null);
 }
