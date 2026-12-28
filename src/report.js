@@ -33,9 +33,10 @@ const UNDETERMINED = 'Statut de portage non déterminé.';
  * outcome, reason, singleStrand }, voir sought.js), puis une phrase par variant retenu,
  * {variant, classId}, et enfin « Patient porteur. » ou « Patient non porteur. ».
  * On n'écrit « Patient non porteur. » que si la position recherchée a été lue. Sans variant recherché ni
- * retenu : absence de variant dans la région analysée, à condition qu'une lecture soit exploitable.
+ * retenu : absence de variant dans la région analysée, à condition qu'une lecture soit exploitable et
+ * qu'aucun variant ne reste à confirmer (`pending` : détectés sur un seul brin, ni retenus ni écartés).
  */
-export function conclusion(selected, ref, results, sought = null) {
+export function conclusion(selected, ref, results, sought = null, pending = []) {
   const gene = geneOf(ref);
   const transcript = ref.transcript?.id;
   if (sought && sought.outcome !== 'trouvé') {
@@ -50,6 +51,10 @@ export function conclusion(selected, ref, results, sought = null) {
   if (!selected.length) {
     const region = analysedRegion(ref, results);
     if (!region) return `Analyse non concluante du gène ${gene} : aucune lecture exploitable.\n${UNDETERMINED}`;
+    if (pending.length) {
+      const names = pending.map(v => `${v.names.c || v.names.g}${v.protein?.short ? ` ${v.protein.short}` : ''}`);
+      return [...names.map(n => `Variant ${n} détecté dans le gène ${gene}, non confirmé sur les deux brins : à confirmer.`), UNDETERMINED].join('\n');
+    }
     return `Absence de variant détecté dans la région analysée du gène ${gene}${transcript ? ` (${transcript}` : ''}${transcript ? ', ' : ' ('}${region}).\nPatient non porteur.`;
   }
   return selected.map(({ variant: v, classId }) => {

@@ -61,3 +61,11 @@ test('conclusion : aucune lecture exploitable, ou lectures disjointes', () => {
   const apart = [{ refStart: 150, refEnd: 400, quality: { verdict: 'bonne' } }, { refStart: 600, refEnd: 800, quality: { verdict: 'bonne' } }];
   assert.match(conclusion([], ref, apart), /c\.50_300 et c\.500_700\)/);
 });
+
+test('conclusion : variant non confirmé sur les deux brins, ni retenu ni écarté : à confirmer', () => {
+  const pending = [{ names: { c: 'NM_000251.2:c.200del' }, protein: { short: 'p.?' }, status: 'une seule lecture' }];
+  assert.equal(conclusion([], ref, results, null, pending),
+    'Variant NM_000251.2:c.200del p.? détecté dans le gène MSH2, non confirmé sur les deux brins : à confirmer.\nStatut de portage non déterminé.');
+  assert.match(conclusion([], ref, results, null, []), /^Absence de variant détecté .*\nPatient non porteur\.$/); // écarté
+  assert.match(conclusion([{ variant: del, classId: '5' }], ref, results, null, pending), /Patient porteur\.$/);
+});
