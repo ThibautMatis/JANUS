@@ -213,28 +213,37 @@ export class TraceView {
   }
 
   /**
-   * Cadre rouge autour des bases de la ligne Génome concernées par le variant (positions génomiques
-   * 1-based `box.from`..`box.to`). Les colonnes sans base du génome (base lue en plus) comprises entre
-   * deux bases encadrées restent dans le même cadre.
+   * Cadre rouge autour des bases concernées par le variant :
+   *  - sur l'allèle muté : `box` = { rows, from, to, junction } (voir mutantBox), en indices de bases lues ;
+   *  - sur la ligne Génome : `box` = { genome: { from, to } } (positions 1-based), quand aucun allèle ne
+   *    porte le variant (variant recherché non retrouvé). Les colonnes sans base du génome comprises entre
+   *    deux bases encadrées restent dans le même cadre.
    */
   drawBox(ctx, layout, perCol, y, rowH) {
-    const { from, to } = this.box;
-    const hits = [];
-    layout.forEach((col, i) => { const g = this.columnG(col); if (g !== null && g >= from && g <= to) hits.push(i); });
-    if (!hits.length) return;
-    const groups = [[hits[0], hits[0]]];
-    for (const i of hits.slice(1)) {
-      const last = groups.at(-1);
-      let bridge = true;
-      for (let j = last[1] + 1; j < i; j++) if (this.columnG(layout[j]) !== null) bridge = false;
-      if (bridge) last[1] = i; else groups.push([i, i]);
+    const { genome, rows } = this.box;
+    let groups = [], r0 = 0, r1 = 0;
+    if (genome) {
+      layout.forEach((col, i) => {
+        const g = this.columnG(col);
+        if (g === null || g < genome.from || g > genome.to) return;
+        const last = groups.at(-1);
+        if (last && layout.slice(last[1] + 1, i).every(c => this.columnG(c) === null)) last[1] = i; else groups.push([i, i]);
+      });
+    } else {
+      let a = layout.findIndex(c => c.k !== null && c.k >= this.box.from);
+      let b = layout.findLastIndex(c => c.k !== null && c.k <= this.box.to);
+      if (a < 0 || b < a) return;
+      // Délétion visible sous forme de « – » (homozygote) : on encadre les tirets, pas les bases voisines.
+      if (this.box.junction && b - a > 1) { a++; b--; }
+      groups = [[a, b]];
+      r0 = Math.min(...rows); r1 = Math.max(...rows);
     }
     ctx.save();
     ctx.strokeStyle = '#d0241b';
     ctx.lineWidth = 2;
     for (const [a, b] of groups) {
       const x0 = layout[a].x - perCol / 2 + 1, x1 = layout[b].x + perCol / 2 - 1;
-      ctx.strokeRect(x0, y - rowH / 2, x1 - x0, rowH);
+      ctx.strokeRect(x0, y + r0 * rowH - rowH / 2, x1 - x0, (r1 - r0 + 1) * rowH);
     }
     ctx.restore();
   }

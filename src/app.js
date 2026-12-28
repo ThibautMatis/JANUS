@@ -6,6 +6,7 @@ import { fetchGenBank, loadGene, referenceFromRecord, referenceFromFasta, refere
 import { complement } from './sequence.js';
 import { alignStrings } from './align.js';
 import { TraceView, snapshot } from './trace-view.js';
+import { mutantBox } from './mutant.js';
 import { CLASSES, classOf, conclusion, geneOf } from './report.js';
 import { NAME, releaseLabel } from './version.js';
 
@@ -1128,7 +1129,10 @@ function variantCenter(result, v, fallback = null) {
   return centerFor(result, alteredSpan(v).from) ?? fallback;
 }
 
-/** Capture centrée sur le variant pour chaque lecture qui le soutient (appel direct ou modélisation). */
+/**
+ * Capture pour chaque lecture qui soutient le variant (appel direct ou modélisation), centrée sur
+ * l'altération de l'allèle muté, encadrée en rouge. À défaut de la localiser, on encadre la référence.
+ */
 function variantFigures(v) {
   const sources = [
     ...v.reads.map(x => ({ result: x.result, center: variantCenter(x.result, v, x.readBase - 1), how: 'appel direct' })),
@@ -1143,15 +1147,22 @@ function variantFigures(v) {
   ].filter(Boolean);
   return sources.map(({ result, center, how }) => {
     const key = `${v.key}|${result.name}`;
+    const mut = mutantBox(result, v), size = mut ? mut.to - mut.from + 1 : 1;
+    // Altération plus large que la capture : on en montre le début.
+    const middle = !mut ? center : size > 30 ? mut.from : Math.floor((mut.from + mut.to) / 2);
+    const marked = mut ? Array.from({ length: size }, (_, i) => mut.from + i) : [center];
     if (!report.images.has(key)) {
       const ann = annotationsOf(result);
-      report.images.set(key, snapshot(result.read, ann.map, [center], center, { gaps: ann.gaps, context: contextFor(result), box: alteredSpan(v) }));
+      report.images.set(key, snapshot(result.read, ann.map, marked, middle, { gaps: ann.gaps, context: contextFor(result), box: mut ?? { genome: alteredSpan(v) } }));
     }
+    const where = marked.length > 1 ? `bases ${marked[0] + 1} à ${marked.at(-1) + 1} surlignées` : `base ${marked[0] + 1} surlignée`;
+    const boxed = !mut ? 'bases de référence concernées encadrées en rouge (altération non localisée sur l’allèle muté)'
+      : `${mut.junction ? 'jonction de la délétion' : 'altération'} encadrée en rouge sur ${mut.rows.length > 1 ? 'les deux allèles' : 'l’allèle muté'}`;
     const pos = state.ref.mapper ? `c.${state.ref.mapper.c(v.pos + 1)}` : `g.${v.pos + 1}`;
     return el('figure', {},
       directionBadge(result),
       el('img', { src: report.images.get(key), alt: `Chromatogramme ${result.name} autour de ${pos}` }),
-      el('figcaption', {}, `${result.name} (${result.strand === '+' ? 'Forward' : 'Reverse'}, ${how}) — base ${center + 1} surlignée, bases de référence concernées encadrées en rouge ; lignes : lecture, génome, allèle 1, allèle 2 (sens de lecture).`));
+      el('figcaption', {}, `${result.name} (${result.strand === '+' ? 'Forward' : 'Reverse'}, ${how}) — ${where}, ${boxed} ; lignes : lecture, génome, allèle 1, allèle 2 (sens de lecture).`));
   });
 }
 
@@ -1172,7 +1183,7 @@ function soughtSection() {
     const key = `recherche|${v.key}|${x.result.name}`;
     if (!report.images.has(key)) {
       const ann = annotationsOf(x.result);
-      report.images.set(key, snapshot(x.result.read, ann.map, [x.center], x.center, { gaps: ann.gaps, context: contextFor(x.result), box: alteredSpan(v) }));
+      report.images.set(key, snapshot(x.result.read, ann.map, [x.center], x.center, { gaps: ann.gaps, context: contextFor(x.result), box: { genome: alteredSpan(v) } }));
     }
     out.push(el('figure', {},
       directionBadge(x.result),
