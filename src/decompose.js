@@ -835,7 +835,7 @@ export function mergeCalls(results, ref = null) {
   }
 
   if (ref) resolveRepeatRegions(merged, results, ref);
-  if (ref) joinNeighbours(merged, ref);
+  if (ref) joinNeighbours(merged, ref, results);
   if (ref) splitNeighbours(merged, results, ref);
 
   const out = [];
@@ -866,9 +866,22 @@ export function mergeCalls(results, ref = null) {
  * c.100_101delinsTG) ; ou équivalents à un seul variant simple → ce variant. Des événements séparés par
  * au moins une base intacte et sans écriture simple commune restent décrits séparément (ex. un
  * polymorphisme en cis à 2 nt d'une délétion : splitNeighbours).
+ * Des substitutions contiguës ne sont réunies que si les lectures concordent : quand une lecture montre
+ * l'une et contredit l'autre, elles ne sont pas sur le même allèle (l'une est souvent la traînée d'un pic
+ * voisin). Ex. BRCA2 c.7977-7C>G, vraie sur les deux brins, ne doit pas absorber deux faux doubles pics de
+ * la Forward en c.7977-9_7977-7delinsACG « confirmé F/R ».
  */
-function joinNeighbours(merged, ref) {
+function joinNeighbours(merged, ref, results = []) {
   const seq = ref.seq;
+  // Une substitution contredite par une lecture : même seuil que « non retrouvé sur l'autre lecture ».
+  const shows = (r, m) => m.reads.some(x => x.result === r);
+  const contradicts = (r, m) => {
+    if (shows(r, m) || !r.explain) return false;
+    const gain = modelSupport(r, m, seq);
+    return gain !== null && gain <= -1;
+  };
+  const concordant = g => g.some(m => m.type !== 'snv')
+    || !results.some(r => g.some(m => shows(r, m)) && g.some(m => contradicts(r, m)));
   const het = m => m.reads.every(x => x.genotype === 'hétérozygote') && (m.reads.length || m.supportedBy.length);
   const end = m => m.pos + m.del.length;
   const list = [...merged.values()].filter(het).sort((a, b) => a.pos - b.pos);
@@ -899,7 +912,7 @@ function joinNeighbours(merged, ref) {
       for (let j = g.length; j > i + 1; j--) {
         const sub = g.slice(i, j), c = combine(sub);
         const contiguous = sub.every((m, k) => k === 0 || m.pos === end(sub[k - 1]));
-        if (c && (contiguous || c.type !== 'delins')) { taken = j - i; v = c; break; }
+        if (c && (contiguous || c.type !== 'delins') && concordant(sub)) { taken = j - i; v = c; break; }
       }
       if (v) groups.push({ g: g.slice(i, i + taken), v });
       i += taken;

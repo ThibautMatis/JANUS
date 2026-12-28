@@ -300,3 +300,26 @@ test('substitution vue seulement dans la zone décalée de la Reverse, T net sur
     assert.deepEqual(merged.map(m => `${m.names.g.split(':')[1]} ${m.status}`), [`g.${p + 4}_${p + 13}del confirmé F/R`]);
   }
 });
+
+test('substitution confirmée + faux doubles pics contigus sur une seule lecture (cas BRCA2 c.7977-7C>G) : pas de delins', () => {
+  const ctx = 'GCATTTTTGTTTTCACTTTTAGATATGATACG';
+  const s0 = randomSeq(6000, rng(43));
+  const seq = s0.slice(0, 2279) + ctx + s0.slice(2279 + ctx.length);
+  const ref = buildReference({ accession: 'NG_S.1', seq });
+  const p = 2279 + ctx.indexOf('CACTTTTAG') + 2; // C>G, précédé de C et A
+  const wt = seq.slice(1849, 2650), i = p - 1849;
+  const mut = wt.slice(0, i) + 'G' + wt.slice(i + 1);
+  for (const seed of [2, 3, 4]) {
+    const F = simulate([wt.slice(30), mut.slice(30)], [0.5, 0.5], { length: 650, seed });
+    const R = simulate([revcomp(wt).slice(30), revcomp(mut).slice(30)], [0.5, 0.5], { length: 650, seed: seed + 50 });
+    F.name = 'F'; R.name = 'R';
+    // Forward : chaque pic déborde sur son voisin (A sous le C, C sous le A).
+    for (const [d, b] of [[-2, 'A'], [-1, 'C']]) {
+      const at = F.positions[i - 30 + d], top = Math.max(...'ACGT'.split('').map(x => F.traces[x][at]));
+      for (let x = at - 10; x <= at + 10; x++) F.traces[b][x] += 0.45 * top * Math.exp(-((x - at) ** 2) / 13.5);
+    }
+    const merged = mergeCalls([F, R].map(r => analyzeRead(r, ref)), ref);
+    assert.deepEqual(merged.map(m => `${m.names.g.split(':')[1]} ${m.status}`),
+      [`g.${p - 1}_${p}delinsAC non retrouvé sur l’autre lecture`, `g.${p + 1}C>G confirmé F/R`]);
+  }
+});
