@@ -74,10 +74,12 @@ export function casesOf(rows) {
       files: get('files').split(/[;,|]/).map(x => x.trim()).filter(Boolean) };
     c.expected = none ? 'aucun' : PRESENT.test(status) || !('expected' in col) ? 'présent' : ABSENT.test(status) ? 'absent' : null;
     // Seuls « détecté » et « non détecté » sont évalués ; tout autre statut écarte la ligne.
-    if (!c.id) c.error = 'identifiant absent';
+    // Un point-virgule non protégé dans une cellule (colonne Indications) décale toute la ligne.
+    if (r.slice(rows[h].length).some(Boolean)) c.error = 'plus de cellules que de colonnes : séparateur présent dans une cellule, enregistrer le tableau en .xlsx';
+    else if (!c.id) c.error = 'identifiant absent';
     else if (!c.expected) c.excluded = !status ? 'statut absent' : UNTESTED.test(status) ? 'non testé' : `statut « ${get('expected')} »`;
     else if (m.outOfScope) c.excluded = m.outOfScope;
-    else if (!raw) c.error = 'mutation absente (écrire « négatif » si aucun variant n’est attendu)';
+    else if (!raw) c.excluded = 'mutation non renseignée';
     else if (none && PRESENT.test(status)) c.error = 'contradiction : aucune mutation indiquée, mais résultat attendu « détecté »';
     else if (g.gene && m.gene && g.gene !== m.gene) c.error = `gène ${g.gene}, mais la mutation cite ${m.gene} : à corriger`;
     else if (!none && !m.text) c.error = 'aucune description c. dans la colonne mutation';
@@ -113,27 +115,29 @@ const baseName = f => plain(f.name).replace(/\.(ab1|abi)$/, '');
 const folderOf = f => plain(pathOf(f).split('/').slice(0, -1).join('/'));
 const namesGene = (f, gene) => new RegExp(`(?<![a-z0-9])${plain(gene)}(?![a-z0-9])`).test(baseName(f));
 
-const PREFIX = 5; // début du numéro de prélèvement, toujours présent dans le nom des fichiers
-const prefixOf = id => plain(id).slice(0, PREFIX);
+const SHORT = 5; // début du numéro de prélèvement, toujours présent dans le nom des fichiers
+/** « AB123-03-001 » → ab123 et [3, 1] ; « ABC123-1 » → abc123 et [1]. */
+const splitId = id => { const [stem, ...rest] = plain(id).split('-'); return { stem, numbers: rest.map(n => (/^\d+$/.test(n) ? Number(n) : n)) }; };
+const prefixOf = id => splitId(id).stem.slice(0, SHORT);
 
 /**
  * Lien entre un numéro de prélèvement et un texte (nom de fichier ou de dossier) :
  *  - 'complet'  : le numéro entier y figure (ou, si le texte en porte un plus court, tout ce qu'il porte) ;
- *  - 'début'    : seuls les 5 premiers caractères y figurent ;
- *  - 'contraire': mêmes 5 caractères, mais suite différente (AB123-01 au lieu de AB123-03) ;
- *  - null       : aucun lien.
+ *  - 'début'    : seul le début y figure (avant le premier tiret, ou ses 5 premiers caractères) ;
+ *  - 'contraire': même début, mais suite différente (AB123-01 au lieu de AB123-03) ;
+ *  - null       : aucun lien. ABC124 n'est pas ABC123, même si leurs 5 premiers caractères sont communs.
  */
 export function linkOf(id, text) {
-  const start = prefixOf(id), numbers = plain(id).slice(PREFIX).split('-').slice(1);
+  const { stem, numbers } = splitId(id), start = prefixOf(id);
   let best = null;
   for (let at = text.indexOf(start); start && at >= 0; at = text.indexOf(start, at + 1)) {
     if (/[a-z0-9]/.test(text[at - 1] ?? '')) continue;
-    const rest = text.slice(at + start.length);
-    if (/^\d/.test(rest) && !plain(id).slice(PREFIX).match(/^\d/)) continue; // AB1234 n'est pas AB123
-    if (plain(id).length <= PREFIX) return 'complet';
-    const seen = (rest.match(/^(?:-\d+(?![a-z0-9]))+/)?.[0] ?? '').split('-').slice(1);
-    const link = rest.startsWith(plain(id).slice(PREFIX)) && !/^\d/.test(rest.slice(plain(id).length - PREFIX)) ? 'complet'
-      : !seen.length ? 'début' : seen.every((n, i) => numbers[i] === undefined || numbers[i] === n) ? 'complet' : 'contraire';
+    const whole = text.startsWith(stem, at), rest = text.slice(at + (whole ? stem : start).length);
+    if (/^\d/.test(rest)) continue;
+    if (!whole && /^[a-z]/.test(rest)) continue;
+    const seen = (rest.match(/^(?:-\d+(?![a-z0-9]))+/)?.[0] ?? '').split('-').slice(1).map(Number);
+    const link = !whole ? 'début' : !numbers.length ? 'complet' : !seen.length ? 'début'
+      : seen.every((n, i) => numbers[i] === undefined || numbers[i] === n) ? 'complet' : 'contraire';
     if (link === 'complet') return link;
     best = best === 'début' ? best : link;
   }
@@ -169,10 +173,11 @@ export function matchFiles(cases, files, otherGenes = []) {
         // Fichier nommant un autre gène que celui de la ligne : écarté.
         .filter(({ f }) => !c.gene || namesGene(f, c.gene) || ![...genes].some(g => g !== c.gene && namesGene(f, g)));
       const pick = k => links.filter(x => x.link === k).map(x => x.f);
-      const twins = ids.filter(id => id !== c.id && prefixOf(id) === prefixOf(c.id));
+      // Autres prélèvements auxquels un fichier au numéro incomplet pourrait aussi appartenir.
+      const twins = ids.filter(id => id !== c.id && prefixOf(id) === prefixOf(c.id) && pick('début').some(f => linkOf(id, baseName(f)) ?? linkOf(id, folderOf(f))));
       c.reads = pick('complet');
       if (!c.reads.length && pick('début').length) {
-        if (twins.length) c.error = `les fichiers ne portent que « ${c.id.slice(0, PREFIX)} », commun à ${[c.id, ...twins].join(', ')} : préciser la colonne « Fichiers »`;
+        if (twins.length) c.error = `le nom des fichiers ne permet pas de distinguer ${[c.id, ...twins].join(' et ')} : préciser la colonne « Fichiers »`;
         else c.reads = pick('début');
       } else if (!c.reads.length && pick('contraire').length) c.error = `fichiers d’un autre numéro (${pick('contraire').slice(0, 4).map(f => f.name).join(', ')}) : préciser la colonne « Fichiers » s’il s’agit du même prélèvement`;
       else if (pick('début').length && c.reads.length) c.warnings.push(`fichier(s) au numéro incomplet non pris en compte : ${pick('début').slice(0, 4).map(f => f.name).join(', ')}`);
@@ -182,7 +187,7 @@ export function matchFiles(cases, files, otherGenes = []) {
       if (found.length === 1) c.gene = found[0];
     }
     c.reads.forEach(f => used.add(f));
-    if (!c.error && !c.reads.length) c.error = `aucun fichier .ab1 ne porte « ${c.id.slice(0, PREFIX)} »${c.gene ? ` pour ${c.gene}` : ''}`;
+    if (!c.error && !c.reads.length) c.error = `aucun fichier .ab1 ne porte « ${splitId(c.id).stem.toUpperCase()} »${c.gene ? ` pour ${c.gene}` : ''}`;
     if (!c.error && !c.gene) c.error = 'gène inconnu : remplir la colonne « Gene »';
     if (c.reads.length === 1) c.warnings.push('une seule lecture');
     if (c.reads.length > 2) c.warnings.push(`${c.reads.length} fichiers : vérifier l’association`);

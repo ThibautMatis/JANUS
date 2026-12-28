@@ -44,7 +44,11 @@ test('statuts, lignes écartées et lignes à corriger', () => {
   assert.equal(c.excluded, 'non testé');
   assert.match(d.error, /cite MSH2/);
   assert.equal(e.excluded, 'statut absent');
-  assert.match(f.error, /mutation absente/);
+  assert.equal(f.excluded, 'mutation non renseignée');
+  // Colonne inconnue ignorée ; point-virgule non protégé dans une cellule : ligne refusée.
+  const [ok, shifted] = casesOf(parseDelimited('N° prelevement;Indications;Gene;Mutation;Statut detection\nABC123-1;"a;b";X1;GEC_RCP c.5del;Detecte\nABC124-1;a;b;X1;c.5del;Detecte'));
+  assert.deepEqual([ok.gene, ok.mutation, ok.error], ['X1', 'c.5del', null]);
+  assert.match(shifted.error, /plus de cellules/);
 });
 
 test('doublons du tableau brut', () => {
@@ -65,12 +69,17 @@ test('association des fichiers par le numéro de prélèvement', () => {
   assert.equal(linkOf('AB123-03', 'ab123-03-001_f'), 'complet');
   assert.equal(linkOf('AB123-03', 'ab1234-03_f'), null);
   assert.equal(linkOf('AB123-03', 'xab123-03_f'), null);
+  // Numéro à six caractères : le voisin ABC124 partage les cinq premiers, sans être le même.
+  assert.equal(linkOf('ABC123-1', 'x1_abc123-1_f'), 'complet');
+  assert.equal(linkOf('ABC123-1', 'x1_abc123-01_f'), 'complet');
+  assert.equal(linkOf('ABC123-1', 'x1_abc124-1_f'), null);
+  assert.equal(linkOf('ABC123-1', 'x1_abc12_f'), 'début');
   const match = (ids, names) => { const cs = casesOf(parseDelimited([HEAD, ...ids.map(i => `${i};X1;c.5del;Detecte`)].join('\n'))); const unused = matchFiles(cs, names.map(n => fake(n)), ['X2']); return [cs, unused]; };
   let [[a], unused] = match(['AB123-03'], ['X1_AB123_F.ab1', 'X1_AB123_R.ab1', 'X2_AB123_F.ab1', 'X1_AB999_F.ab1']);
   assert.deepEqual([a.reads.map(f => f.name), unused.length], [['X1_AB123_F.ab1', 'X1_AB123_R.ab1'], 2]);
   // Début commun à deux prélèvements, ou suite contradictoire : signalé, jamais deviné.
   let [two] = match(['AB123-01', 'AB123-02'], ['X1_AB123_F.ab1']);
-  assert.ok(two.every(c => /commun à/.test(c.error)));
+  assert.ok(two.every(c => /distinguer/.test(c.error)));
   [two] = match(['AB123-01', 'AB123-02'], ['X1_AB123-01_F.ab1', 'X1_AB123-02_F.ab1']);
   assert.deepEqual(two.map(c => c.reads.map(f => f.name)), [['X1_AB123-01_F.ab1'], ['X1_AB123-02_F.ab1']]);
   [[a]] = match(['AB123-03'], ['X1_AB123-01_F.ab1']);
@@ -112,7 +121,7 @@ test('lot fictif complet', async t => {
   assert.match(by('CC305-01').excluded, /réarrangement/);
   assert.match(by('CC306-01').excluded, /réarrangement/);
   assert.match(by('CC307-01').error, /dépasse la fin/);
-  assert.match(by('CC308-01').error, /commun à/);
+  assert.match(by('CC308-01').error, /distinguer/);
   assert.match(by('CC309-01').error, /aucun fichier/);
   assert.equal(cases.filter(c => c.error || c.excluded).length, 8);
 

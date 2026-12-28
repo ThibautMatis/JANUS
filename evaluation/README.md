@@ -10,7 +10,7 @@ Ouvrir `evaluation-janus.html` dans Chrome ou Edge (double-clic), choisir le dos
 
 | Colonne | Contenu |
 |---|---|
-| N° prelevement | ses 5 premiers caractères figurent dans le nom des fichiers ou de leur dossier |
+| N° prelevement | son début (`AB123` pour `AB123-03-001`) figure dans le nom des fichiers ou de leur dossier |
 | Gene | `BRCA2 (NM_000059.3)` |
 | Mutation | seule la description `c.` est lue |
 | Statut detection | `Detecte` ou `NonDetecte` ; tout autre statut écarte la ligne |
