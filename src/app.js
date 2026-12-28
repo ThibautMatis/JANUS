@@ -54,6 +54,15 @@ function tag(text, kind) {
   return s;
 }
 
+// Aide : chaque bouton « ? » ouvre ou ferme le texte désigné par aria-controls.
+for (const b of document.querySelectorAll('button.help')) {
+  b.addEventListener('click', () => {
+    const panel = $(b.getAttribute('aria-controls'));
+    panel.hidden = !panel.hidden;
+    b.setAttribute('aria-expanded', String(!panel.hidden));
+  });
+}
+
 // ---------------------------------------------------------------------------
 // 1. Référence
 
@@ -972,9 +981,6 @@ $('deconvSense').addEventListener('change', e => {
 $('deconvOpen').addEventListener('click', openDeconvolution);
 $('deconvClose').addEventListener('click', () => $('deconvDialog').close());
 
-$('zoomIn').addEventListener('click', () => view.zoom(0.6));
-$('zoomOut').addEventListener('click', () => view.zoom(1.6));
-$('zoomAll').addEventListener('click', () => view.read && view.show(0, view.read.bases.length));
 
 // ---------------------------------------------------------------------------
 // Fréquences gnomAD (à la demande : envoie les positions des variants à Ensembl et gnomAD)
