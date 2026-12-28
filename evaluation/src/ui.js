@@ -265,4 +265,6 @@ $('export').addEventListener('click', () => {
   el('a', { href: url, download: 'evaluation_janus.csv' }).click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 });
+// Fermer l'onglet perdrait l'évaluation en cours ou ses résultats.
+window.addEventListener('beforeunload', e => { if (lot.running || lot.results.length) e.preventDefault(); });
 $('print').addEventListener('click', () => window.print());

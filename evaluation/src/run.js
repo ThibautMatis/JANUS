@@ -208,13 +208,20 @@ export async function captures(c) {
   return [...out, ...seen];
 }
 
+/** Rend la main à la page. Pas de setTimeout : le navigateur le ralentit à une fois par minute dans un onglet caché. */
+const breathe = () => new Promise(resolve => {
+  const { port1, port2 } = new MessageChannel();
+  port1.onmessage = () => { port1.close(); resolve(); };
+  port2.postMessage(0);
+});
+
 /** Évalue tous les cas valides, l'un après l'autre. */
 export async function evaluateLot(cases, { onProgress = () => {}, stopped = () => false } = {}) {
   const valid = cases.filter(c => !c.error && !c.excluded), out = [];
   for (const [i, c] of valid.entries()) {
     if (stopped()) break;
     onProgress(i, valid.length, c);
-    await new Promise(r => setTimeout(r, 0)); // laisse la page se redessiner
+    await breathe();
     try {
       out.push(await evaluateCase(c, valid.filter(o => o !== c && o.id !== c.id && o.expected === 'présent' && o.gene === c.gene)));
     } catch (e) { c.error = `erreur pendant l’analyse : ${e.message}`; }
