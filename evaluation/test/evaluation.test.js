@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { appLogicSource } from '../extract.js';
+import { openFolder, bothJournals } from '../src/save.js';
 import { parseDelimited, readTable } from '../src/table.js';
 import { cleanMutation, cleanGene, casesOf, casesOfTables, place, linkOf, matchFiles, markDevelopment, markDuplicates } from '../src/lot.js';
 import { referenceProvider, prepareCase, evaluateLot, compareFiles } from '../src/run.js';
@@ -92,6 +93,39 @@ test('plusieurs tableaux réunis', () => {
   assert.match(cases[4].error, /contradictoires.*T1:3, T2:4/);
   assert.equal(place(casesOfTables(tables.slice(0, 1))[0]), '2', 'un seul tableau : numéros de ligne seuls');
   assert.throws(() => casesOfTables([tables[0], { name: 'vide.csv', rows: [] }]), /vide\.csv : tableau vide/);
+});
+
+test('enregistrement dans un dossier', async () => {
+  // Dossier en mémoire, avec la partie de l'interface du navigateur utilisée par save.js.
+  const make = () => { const items = new Map(); const dir = { items, broken: false, kind: 'directory',
+    getDirectoryHandle: async n => { if (!items.has(n)) items.set(n, make()); return items.get(n); },
+    getFileHandle: async n => { if (dir.broken) throw new Error('déconnecté'); return { createWritable: async () => { let t = ''; return { write: async x => { t += x; }, close: async () => { items.set(n, { kind: 'file', name: n, getFile: async () => ({ text: async () => t }) }); } }; } }; },
+    async *values() { yield* items.values(); } }; return dir; };
+  const dir = make();
+  let time = 0;
+  const a = await openFolder(dir, { every: 10, now: () => time }), sub = dir.items.get('reprise_janus');
+  await a.put('k1', { x: 1 });
+  assert.equal(sub.items.size, 0);
+  time = 10;
+  await a.put('k2', { x: 2 });
+  assert.equal(sub.items.size, 1);
+  sub.broken = true;
+  time = 20;
+  await a.put('k3', { x: 3 });
+  assert.equal(a.error, 'déconnecté');
+  sub.broken = false;
+  await a.flush();
+  assert.equal(a.error, null);
+  // Fichier coupé par une extinction : la ligne incomplète est ignorée.
+  sub.items.set('c', { kind: 'file', name: 'resultats_x.jsonl', getFile: async () => ({ text: async () => '["k4",{"x":4}]\n["k5",{"x"' }) });
+  const b = await openFolder(dir);
+  assert.deepEqual([await b.count(), await b.get('k3'), await b.get('k5')], [4, { x: 3 }, undefined]);
+  // Résultat présent dans le navigateur seulement : repris et recopié ; navigateur en panne : sans effet.
+  const both = bothJournals({ get: async k => (k === 'k9' ? { x: 9 } : undefined), put: async () => { throw new Error('plein'); } }, b);
+  assert.deepEqual(await both.get('k9'), { x: 9 });
+  await both.put('k10', { x: 10 });
+  await b.flush();
+  assert.equal(await (await openFolder(dir)).count(), 6);
 });
 
 test('association des fichiers par le numéro de prélèvement', () => {

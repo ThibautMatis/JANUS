@@ -263,7 +263,7 @@ const breathe = () => new Promise(resolve => {
  * Évalue tous les cas valides, l'un après l'autre. Avec un journal (journal.js), chaque résultat est mémorisé
  * dès qu'il est obtenu, et un cas déjà analysé à l'identique est repris sans nouvelle analyse.
  */
-export async function evaluateLot(cases, { onProgress = () => {}, stopped = () => false, journal = null } = {}) {
+export async function evaluateLot(cases, { onProgress = () => {}, stopped = () => false, journal = null, onResult = async () => {} } = {}) {
   const valid = cases.filter(c => !c.error && !c.excluded), out = [];
   // Contrôles croisés : mutations détectées dans le lot, une fois chacune, par référence.
   const decoys = new Map();
@@ -279,11 +279,14 @@ export async function evaluateLot(cases, { onProgress = () => {}, stopped = () =
     try {
       const others = [...decoys.get(c.ref).values()], key = journal && await caseKey(c, others);
       const stored = journal && await journal.get(key);
-      if (stored) { out.push(restore(stored, c)); resumed++; continue; }
-      const r = await evaluateCase(c, others);
-      out.push(r);
-      await journal?.put(key, strip(r, c));
+      if (stored) { out.push(restore(stored, c)); resumed++; }
+      else {
+        const r = await evaluateCase(c, others);
+        out.push(r);
+        await journal?.put(key, strip(r, c));
+      }
     } catch (e) { c.error = `erreur pendant l’analyse : ${e.message}`; } // non mémorisé : refait à la reprise
+    await onResult(out);
   }
   return { results: out, resumed };
 }

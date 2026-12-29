@@ -5,12 +5,13 @@ import { readTable } from './table.js';
 import { casesOfTables, place, byPlace, matchFiles, markDevelopment, markDuplicates } from './lot.js';
 import { referenceProvider, prepareCase, throttleNcbi, evaluateLot, captures, compareFiles } from './run.js';
 import { openJournal } from './journal.js';
+import { openFolder, bothJournals, writeFile } from './save.js';
 import { targetedScore, blindScore, byType, decoyScore, extraCalls, isDiscordant, conflicts } from './score.js';
 
 throttleNcbi();
 const $ = id => document.getElementById(id);
 const GENES = ['BRCA1', 'BRCA2', 'PALB2', 'RAD51C', 'RAD51D', 'PTEN', 'CDH1', 'MSH2', 'MSH6', 'MLH1'];
-const lot = { files: [], genbank: [], tables: [], cases: [], results: [], stop: false, running: false, date: null };
+const lot = { files: [], genbank: [], tables: [], cases: [], results: [], stop: false, running: false, date: null, journal: null, folder: null };
 
 function el(tag, props = {}, ...children) {
   const node = document.createElement(tag);
@@ -118,7 +119,7 @@ function resetLot() {
 function updateButtons() {
   $('check').disabled = lot.running || !lot.files.length || !lot.tables.length;
   $('run').disabled = lot.running || !lot.cases.some(c => !c.error && !c.excluded);
-  for (const id of ['folder', 'table', 'development', 'forget']) $(id).disabled = lot.running;
+  for (const id of ['folder', 'table', 'development', 'forget', 'save']) $(id).disabled = lot.running;
 }
 
 // --- Vérification -----------------------------------------------------------------------------------
@@ -178,29 +179,83 @@ $('run').addEventListener('click', async () => {
   // Erreurs d'une analyse précédente (dossier déconnecté, par exemple) : nouvelle tentative.
   for (const c of lot.cases) if (/^erreur pendant l’analyse/.test(c.error ?? '')) c.error = null;
   const start = Date.now();
+  await keepAwake();
+  let written = Date.now();
   const { results, resumed } = await evaluateLot(lot.cases, {
-    journal: lot.journal,
+    journal: bothJournals(lot.journal, lot.folder?.journal),
+    onResult: async done => {
+      if (!lot.folder || Date.now() - written < 300000) return;
+      await saveTable(PARTIAL, done);
+      written = Date.now();
+    },
     stopped: () => lot.stop,
     onProgress: ({ index, total, resumed: known, current }) => {
       $('progress').max = total;
       $('progress').value = index;
       const done = index - known; // la durée se mesure sur les cas réellement analysés
       const left = done > 4 ? Math.ceil((Date.now() - start) / done * (total - index) / 60000) : null;
-      status('runStatus', `Cas ${nb(index + 1)} sur ${nb(total)} : ${current.id}${known ? ` · ${nb(known)} repris d’une analyse précédente` : ''}${left !== null ? ` · environ ${left > 90 ? `${Math.round(left / 60)} h` : `${left} min`} restante(s)` : ''}`);
+      status('runStatus', `Cas ${nb(index + 1)} sur ${nb(total)} : ${current.id}${known ? ` · ${nb(known)} repris d’une analyse précédente` : ''}${left !== null ? ` · environ ${left > 90 ? `${Math.round(left / 60)} h` : `${left} min`} restante(s)` : ''}${lot.folder?.journal.error ? `\n⚠ Enregistrement dans le dossier impossible pour l’instant (${lot.folder.journal.error}). Nouvel essai en cours.` : ''}`);
     },
   });
   lot.results = results;
-  lot.running = false;
   lot.date = new Date();
+  const saved = await saveEnd(results);
+  lot.running = false;
+  lot.awake?.release().catch(() => {});
+  lot.awake = null;
   $('stop').hidden = $('progress').hidden = true;
   const failed = lot.cases.filter(c => /^erreur pendant l’analyse/.test(c.error ?? ''));
   status('runStatus', [`${lot.stop ? 'Arrêté : ' : 'Terminé : '}${plural(results.length, 'cas évalué', 'cas évalués')}${resumed ? `, dont ${nb(resumed)} repris d’une analyse précédente` : ''}.`,
-    failed.length ? `⚠ ${plural(failed.length, 'cas non analysé', 'cas non analysés')} : ${failed[0].error}. Relancez l’évaluation pour les reprendre.` : ''].filter(Boolean).join('\n'), failed.length > 0);
+    failed.length ? `⚠ ${plural(failed.length, 'cas non analysé', 'cas non analysés')} : ${failed[0].error}. Relancez l’évaluation pour les reprendre.` : '', saved.text].filter(Boolean).join('\n'), failed.length > 0 || saved.error);
   updateButtons();
   renderResults();
   showJournal();
 });
 $('stop').addEventListener('click', () => { lot.stop = true; });
+
+// --- Enregistrement dans un dossier -----------------------------------------------------------------
+
+const PARTIAL = 'evaluation_janus_en_cours.csv';
+
+/** Écrit le tableau des résultats dans le dossier ; renvoie le message d'erreur, ou null (fichier ouvert dans Excel, par exemple). */
+async function saveTable(name, results) {
+  try { await writeFile(lot.folder.dir, name, csv(exportRows(results))); return null; } catch (e) { return e.message; }
+}
+/** Fin d'analyse : dernier lot, puis tableau complet daté (ou « en cours » si l'analyse a été arrêtée). */
+async function saveEnd(results) {
+  if (!lot.folder) return { text: '', error: false };
+  await lot.folder.journal.flush();
+  const d = lot.date, two = n => String(n).padStart(2, '0');
+  const name = lot.stop ? PARTIAL : `evaluation_janus_${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}_${two(d.getHours())}h${two(d.getMinutes())}.csv`;
+  const error = await saveTable(name, results) ?? lot.folder.journal.error;
+  if (error) return { text: `⚠ Résultats non enregistrés dans le dossier : ${error}. Utilisez « Exporter le détail ».`, error: true };
+  if (!lot.stop) await lot.folder.dir.removeEntry(PARTIAL).catch(() => {});
+  return { text: `Résultats enregistrés dans ${lot.folder.dir.name}/${name}.`, error: false };
+}
+
+$('save').addEventListener('click', async () => {
+  let dir;
+  try { dir = await window.showDirectoryPicker({ id: 'janus-resultats', mode: 'readwrite' }); } catch (e) {
+    if (e.name !== 'AbortError') status('saveStatus', `Dossier non ouvert : ${e.message}`, true);
+    return;
+  }
+  try {
+    const journal = await openFolder(dir), n = await journal.count();
+    lot.folder = { dir, journal };
+    status('saveStatus', `Enregistrement dans ${dir.name}.${n ? ` ${plural(n, 'résultat déjà enregistré', 'résultats déjà enregistrés')} : repris au lancement si le lot est le même.` : ''}`);
+  } catch (e) { lot.folder = null; status('saveStatus', `Impossible d’écrire dans ce dossier : ${e.message}`, true); }
+});
+if (!window.showDirectoryPicker) {
+  $('save').hidden = true;
+  status('saveStatus', 'Ce navigateur ne permet pas d’enregistrer dans un dossier : utilisez Chrome ou Edge.', true);
+}
+
+/** Demande au poste de ne pas se mettre en veille pendant l'analyse (sans effet sur une extinction programmée). */
+async function keepAwake() {
+  try { lot.awake = await navigator.wakeLock?.request('screen'); } catch { lot.awake = null; }
+}
+// Le navigateur lève cette demande quand l'onglet est masqué : elle est renouvelée à son retour.
+document.addEventListener('visibilitychange', () => { if (lot.running && $('stop').hidden === false && document.visibilityState === 'visible') keepAwake(); });
 
 /** Résultats mémorisés dans ce navigateur : combien, et de quoi les effacer. */
 async function showJournal() {
@@ -320,12 +375,15 @@ function csv(rows) {
   const cell = x => { const s = String(x ?? ''); return `"${(/^[=+\-@]/.test(s) ? `'${s}` : s).replace(/"/g, '""')}"`; };
   return '\uFEFF' + rows.map(r => r.map(cell).join(';')).join('\r\n');
 }
-$('export').addEventListener('click', () => {
+function exportRows(results) {
   const head = ['ligne', 'prelevement', 'gene', 'transcrit', 'mutation', 'type', 'attendu', 'mutation_recherchee', 'sans_l_indiquer', 'motif', 'appel', 'genotype', 'confirmation', 'fractions', 'autres_appels', 'lectures', 'version_janus', 'lectures_contradictoires', 'tableau'];
-  const rows = lot.results.map(r => [r.line, r.id, r.gene, r.transcript, r.mutation, r.type, EXPECTED[r.expected], r.targeted ? TARGETED[r.targeted][0] : '', BLIND[r.blind][0], r.reason, r.called, r.genotype, r.status, r.fractions,
+  const rows = results.map(r => [r.line, r.id, r.gene, r.transcript, r.mutation, r.type, EXPECTED[r.expected], r.targeted ? TARGETED[r.targeted][0] : '', BLIND[r.blind][0], r.reason, r.called, r.genotype, r.status, r.fractions,
     r.extras.map(x => `${x.name} (${x.status})`).join(', '), [...r.reads.map(readText), ...r.failed.map(f => `lecture ignorée : ${withoutNames(f.reason)}`)].join(' | '), releaseLabel(), conflicts(r).map(x => (x === '+' ? 'Forward' : 'Reverse')).join(', '), r.case.table.name]);
   for (const c of lot.cases.filter(x => x.error || x.excluded)) rows.push([c.line, c.id, c.gene, c.transcript, c.raw, '', EXPECTED[c.expected] ?? '', 'non évalué', 'non évalué', withoutNames(c.error || c.excluded), '', '', '', '', '', '', releaseLabel(), '', c.table.name]);
-  const url = URL.createObjectURL(new Blob([csv([head, ...rows])], { type: 'text/csv;charset=utf-8' }));
+  return [head, ...rows];
+}
+$('export').addEventListener('click', () => {
+  const url = URL.createObjectURL(new Blob([csv(exportRows(lot.results))], { type: 'text/csv;charset=utf-8' }));
   el('a', { href: url, download: 'evaluation_janus.csv' }).click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 });
