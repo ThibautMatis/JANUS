@@ -69,3 +69,12 @@ test('conclusion : variant non confirmé sur les deux brins, ni retenu ni écart
   assert.match(conclusion([], ref, results, null, []), /^Absence de variant détecté .*\nPatient non porteur\.$/); // écarté
   assert.match(conclusion([{ variant: del, classId: '5' }], ref, results, null, pending), /Patient porteur\.$/);
 });
+
+test('conclusion : variant validé manuellement, toujours signalé comme tel', () => {
+  const v = { ...del, manual: true, genotype: 'non déterminé', status: 'validé manuellement (Reverse)', strands: new Set(['-']), absentOn: 'Forward' };
+  const sought = { variant: v, outcome: 'trouvé' };
+  assert.equal(conclusion([{ variant: v, classId: '5' }], ref, results, sought),
+    'Détection du variant pathogène NM_000251.2:c.212-25_239del p.? dans le gène MSH2 (classe 5). Signal compatible non appelé par JANUS, validé manuellement (Reverse). Signal non retrouvé sur au moins une lecture Forward. Variant non confirmé sur les deux brins : à vérifier.\nPatient porteur.');
+  const both = { ...v, status: 'validé manuellement (Forward et Reverse)', strands: new Set(['+', '-']), absentOn: '' };
+  assert.match(conclusion([{ variant: both, classId: '5' }], ref, results, sought), /validé manuellement \(Forward et Reverse\)\.\nPatient porteur\.$/);
+});

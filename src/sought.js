@@ -57,3 +57,23 @@ export function soughtOutcome({ found = null, near = null, reads = [] }) {
   if (!reads.length) return { outcome: 'non concluant', reason: 'aucune lecture exploitable' };
   return { outcome: 'non concluant', reason: reads.every(x => x.evidence === 'non couverte') ? 'position non couverte par les lectures' : 'position non lisible sur les lectures' };
 }
+
+/**
+ * Variant recherché validé à l'œil : sur les lectures `validated`, le signal est compatible mais JANUS ne
+ * l'a pas appelé. Même forme qu'un variant appelé, avec `manual: true` ; génotype et fraction ne sont pas
+ * mesurés. `reads` : [{ result, strand, evidence, center }] de toutes les lectures exploitables. Null si
+ * aucune lecture ne peut être validée : seul un signal compatible peut l'être.
+ */
+export function manualCall(v, reads, validated) {
+  const yes = reads.filter(x => x.evidence === 'signal' && x.center !== null && validated.has(x.result));
+  if (!yes.length) return null;
+  return {
+    ...v, manual: true, genotype: 'non déterminé',
+    status: `validé manuellement (${strandNames(yes)})`,
+    reads: yes.map(x => ({ name: x.result.name, strand: x.strand, result: x.result, readBase: x.center + 1, genotype: null, alleleFraction: null, evidence: 'signal compatible, validé manuellement', flags: [] })),
+    strands: new Set(yes.map(x => x.strand)), supportedBy: [],
+    missing: reads.filter(x => x.evidence === 'absent').map(x => x.result.name),
+    absentOn: strandNames(reads.filter(x => x.evidence === 'absent')),
+  };
+}
+const strandNames = reads => [['+', 'Forward'], ['-', 'Reverse']].filter(([s]) => reads.some(x => x.strand === s)).map(([, n]) => n).join(' et ');

@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { analyzeRead } from '../src/decompose.js';
-import { readEvidence, soughtOutcome } from '../src/sought.js';
+import { manualCall, readEvidence, soughtOutcome } from '../src/sought.js';
 import { buildReference } from '../src/reference.js';
 import { variantKey } from '../src/hgvs.js';
 import { revcomp } from '../src/sequence.js';
@@ -76,4 +76,16 @@ test('signal compatible, indel voisin, aucune lecture : non concluant', () => {
   assert.equal(soughtOutcome({ near: {}, reads: [{ strand: '+', evidence: 'absent' }] }).outcome, 'non concluant');
   assert.match(soughtOutcome({ reads: [] }).reason, /aucune lecture exploitable/);
   assert.equal(soughtOutcome({ found: {}, reads: [] }).outcome, 'trouvé');
+});
+
+test('validation manuelle : seulement un signal compatible, lecture par lecture', () => {
+  const v = snv(2250); v.key = variantKey(v);
+  const reads = [{ result: F, strand: '+', evidence: 'signal', center: 380 }, { result: R, strand: '-', evidence: 'absent', center: 300 }];
+  const one = manualCall(v, reads, new Set([F]));
+  assert.equal(one.status, 'validé manuellement (Forward)');
+  assert.deepEqual([one.manual, one.reads.length, one.reads[0].readBase, one.absentOn, one.missing], [true, 1, 381, 'Reverse', ['R']]);
+  assert.equal(manualCall(v, reads, new Set([R])), null); // aucun signal : rien à valider
+  assert.equal(manualCall(v, reads, new Set()), null);
+  const both = manualCall(v, reads.map(x => ({ ...x, evidence: 'signal' })), new Set([F, R]));
+  assert.deepEqual([both.status, both.absentOn, both.strands.size], ['validé manuellement (Forward et Reverse)', '', 2]);
 });

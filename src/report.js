@@ -1,5 +1,7 @@
 // Rapport : classification des variants retenus et conclusion rédigée automatiquement.
 
+import { NAME } from './version.js';
+
 /** Classes ACMG/AMP (Richards et al. 2015), numérotées comme en pratique française. */
 export const CLASSES = [
   { id: '1', label: 'bénin', long: 'Bénin (classe 1)' },
@@ -62,7 +64,10 @@ export function conclusion(selected, ref, results, sought = null, pending = []) 
     const name = v.names.c || v.names.g;
     const p = v.protein?.short ? ` ${v.protein.short}` : '';
     const state = v.genotype === 'homozygote' ? 'à l’état homozygote' : v.genotype === 'hétérozygote' ? 'à l’état hétérozygote' : '';
-    const confirm = v.status === 'confirmé F/R' ? '' : ' Variant non confirmé sur les deux brins : à vérifier.';
+    // Validé à l'œil : la phrase dit que JANUS ne l'a pas appelé, sur quels brins, et ce qui reste à vérifier.
+    const confirm = v.manual
+      ? ` Signal compatible non appelé par ${NAME}, ${v.status}.${v.absentOn ? ` Signal non retrouvé sur au moins une lecture ${v.absentOn}.` : ''}${v.strands.size < 2 ? ' Variant non confirmé sur les deux brins : à vérifier.' : ''}`
+      : v.status === 'confirmé F/R' ? '' : ' Variant non confirmé sur les deux brins : à vérifier.';
     return `Détection${state ? ` ${state}` : ''} du variant ${cls ? cls.label : '[classification à préciser]'} ${name}${p} dans le gène ${gene}${cls ? ` (classe ${cls.id})` : ''}.${confirm}`;
   }).join('\n') + '\nPatient porteur.';
 }

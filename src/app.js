@@ -2,7 +2,7 @@
 
 import { parseABIF } from './abif.js';
 import { analyzeRead, mergeCalls } from './decompose.js';
-import { readEvidence, soughtOutcome } from './sought.js';
+import { manualCall, readEvidence, soughtOutcome } from './sought.js';
 import { fetchGenBank, loadGene, referenceFromRecord, referenceFromFasta, referenceFromGenBank, preferredTranscript, listTranscripts } from './reference.js';
 import { complement } from './sequence.js';
 import { alignStrings } from './align.js';
@@ -267,6 +267,9 @@ function centerFor(result, g) {
   return best <= 2 ? center : null;
 }
 
+/** Variants appelés par JANUS, sans ceux que l'utilisateur a validés à l'œil. */
+const calledVariants = () => state.merged.filter(m => !m.manual);
+
 /**
  * Variants appelés (au plus 3, à moins de 20 nt) qui, ensemble, donnent exactement l'allèle du variant v ;
  * null sinon.
@@ -283,7 +286,7 @@ function equivalentCalls(v) {
     return out + seq.slice(cur, B);
   };
   const target = apply([v]);
-  const near = state.merged.filter(m => m.pos + m.del.length >= v.pos - 20 && m.pos <= v.pos + v.del.length + 20);
+  const near = calledVariants().filter(m => m.pos + m.del.length >= v.pos - 20 && m.pos <= v.pos + v.del.length + 20);
   for (let size = 1; size <= Math.min(3, near.length); size++) {
     const pick = (start, acc) => {
       if (acc.length === size) return apply(acc) === target ? acc : null;
@@ -307,7 +310,7 @@ function evaluateSought() {
   Object.assign(v, { key: variantKey(v), names: hgvsNames(v, state.ref), protein: proteinName(v, state.ref), location: variantLocation(v, state.ref.mapper) });
   const s = { variant: v, transcript: parsed.transcript, found: null, near: null, reads: [] };
   if (state.results.length) {
-    s.found = state.merged.find(m => m.key === v.key) || null;
+    s.found = calledVariants().find(m => m.key === v.key) || null;
     // Même allèle décrit autrement (ex. c.6405C>A + c.6407_6411del au lieu de c.6405_6409del) : trouvé.
     if (!s.found) {
       const group = equivalentCalls(v);
@@ -315,16 +318,37 @@ function evaluateSought() {
     }
     // Indel de même bilan à quelques bases : probablement le même événement, nommé autrement.
     const net = x => x.ins.length - x.del.length;
-    if (!s.found && v.type !== 'snv') s.near = state.merged.find(m => m.type !== 'snv' && net(m) === net(v) && Math.abs(m.pos - v.pos) <= 10) || null;
+    if (!s.found && v.type !== 'snv') s.near = calledVariants().find(m => m.type !== 'snv' && net(m) === net(v) && Math.abs(m.pos - v.pos) <= 10) || null;
     for (const r of state.results.filter(x => x.quality.verdict !== 'illisible')) {
       const called = s.found?.reads.some(x => x.result === r) ? 'direct' : s.found?.supportedBy.some(x => x.name === r.name) ? 'modèle' : null;
       s.reads.push({ result: r, strand: r.strand, evidence: readEvidence(r, v, state.ref.seq, called), center: centerFor(r, v.pos + 1) });
     }
     Object.assign(s, soughtOutcome(s));
+    s.manual = state.merged.find(m => m.manual && m.key === v.key) || null; // déjà validé, puis recherché à nouveau
   }
   state.sought = s;
   renderSought();
   renderVariants();
+}
+
+/** Valide à l'œil le signal compatible d'une lecture, ou annule cette validation. */
+function toggleManual(x) {
+  const s = state.sought, v = s.variant;
+  const validated = new Set(s.manual?.reads.map(y => y.result));
+  if (!validated.delete(x.result)) validated.add(x.result);
+  const before = s.manual, m = manualCall(v, s.reads, validated);
+  if (m && before?.gnomad) m.gnomad = before.gnomad;
+  state.merged = [...state.merged.filter(y => y !== before), ...(m ? [m] : [])].sort((a, b) => a.pos - b.pos);
+  s.manual = m;
+  if (!m) report.choices.delete(v.key);
+  else if (!before) report.choices.set(v.key, { checked: true, classId: '', rejected: false });
+  renderSought();
+  renderVariants();
+  renderReportTable();
+  updateConclusion();
+  renderReportPreview();
+  if (view.result) showTrace(state.results.indexOf(view.result)); // repères du chromatogramme
+  $('soughtStatus').querySelectorAll('.proof figure')[s.reads.indexOf(x)]?.querySelector('.validate')?.focus();
 }
 
 function renderSoughtError(message, span = null) {
@@ -355,6 +379,8 @@ const READ_VERDICT = {
   extrémité: 'non informative à cette position (trop près d’une extrémité)',
   'zone illisible': 'non informative à cette position (signal local illisible)',
 };
+
+const VALIDATED = 'signal compatible avec le variant, non appelé par JANUS, validé manuellement';
 
 /** Même chose en deux ou trois mots, pour le bandeau. */
 const READ_SHORT = {
@@ -404,13 +430,22 @@ function renderSought() {
   }
   if (s.near) notes.push(`≈ Indel de même taille appelé à proximité : ${s.near.names.c || s.near.names.g} — vérifier s’il s’agit du même événement décrit autrement.`);
 
-  const kind = s.found ? 'found' : s.outcome === 'absent' ? 'absent' : 'unsure';
-  const title = { found: 'Variant trouvé', absent: 'Variant non trouvé', unsure: 'Non concluant' }[kind];
+  if (s.manual) {
+    if (s.manual.absentOn) notes.push(`⚠ Signal non retrouvé sur au moins une lecture ${s.manual.absentOn}.`);
+    const same = calledVariants().filter(m => m.pos <= v.pos + v.del.length && m.pos + m.del.length >= v.pos);
+    if (s.near && !same.includes(s.near)) same.push(s.near);
+    if (same.length) notes.push(`⚠ JANUS appelle aussi au même endroit : ${same.map(m => m.names.c || m.names.g).join(', ')}. S’il s’agit du même événement, décochez-le dans le rapport.`);
+  }
+
+  const kind = s.found || s.manual ? 'found' : s.outcome === 'absent' ? 'absent' : 'unsure';
+  const title = s.manual ? 'Variant validé manuellement' : { found: 'Variant trouvé', absent: 'Variant non trouvé', unsure: 'Non concluant' }[kind];
   const detail = s.found ? [s.found.genotype, s.found.status]
+    : s.manual ? [`signal compatible, non appelé par JANUS, validé à l’œil sur ${s.manual.reads.length > 1 ? `${s.manual.reads.length} lectures` : 'une lecture'}`]
     : [s.outcome !== 'absent' ? s.reason : s.singleStrand ? 'position lue sur un seul brin, à vérifier' : 'position lue sur les deux brins, aucun signal du variant'];
+  const isValidated = x => Boolean(s.manual?.reads.some(y => y.result === x.result));
   const chips = s.reads.map(x => {
     const fraction = s.found?.reads.find(y => y.result === x.result)?.alleleFraction;
-    return el('span', {}, `${strandName(x.result)} : ${Number.isFinite(fraction) ? `${Math.round(100 * fraction)} %` : READ_SHORT[x.evidence]}`);
+    return el('span', {}, `${strandName(x.result)} : ${Number.isFinite(fraction) ? `${Math.round(100 * fraction)} %` : isValidated(x) ? 'validé' : READ_SHORT[x.evidence]}`);
   });
   const captures = s.found ? variantCaptures(s.found) : [];
   const proof = s.reads.map(x => {
@@ -421,9 +456,17 @@ function renderSought() {
       focusOn(v.pos + 1, { r: x.result, center: x.center });
       $('step-trace').scrollIntoView({ behavior: 'smooth', block: 'start' });
     });
+    // Signal compatible mais non appelé (tracé de mauvaise qualité…) : l'utilisateur peut le valider à l'œil.
+    let validate = null;
+    if (!s.found && x.evidence === 'signal' && x.center !== null) {
+      validate = el('button', { type: 'button', class: `validate${isValidated(x) ? ' ghost' : ''}` }, isValidated(x) ? 'Annuler la validation' : 'Valider ce signal');
+      validate.setAttribute('aria-label', `${validate.textContent} (${x.result.name})`);
+      validate.title = isValidated(x) ? 'Revenir à « signal compatible, à vérifier »' : 'Confirmer ce variant après relecture du chromatogramme ; le rapport indiquera « validé manuellement »';
+      validate.addEventListener('click', () => toggleManual(x));
+    }
     const src = captures.find(c => c.result === x.result)?.src ?? (isRead(x) && x.center !== null ? soughtCapture(v, x) : null);
     return el('figure', {},
-      el('figcaption', {}, el('span', {}, `${x.result.name} (${strandName(x.result)})`), el('b', {}, READ_VERDICT[x.evidence]), x.center !== null ? go : null),
+      el('figcaption', {}, el('span', {}, `${x.result.name} (${strandName(x.result)})`), el('b', {}, isValidated(x) ? VALIDATED : READ_VERDICT[x.evidence]), x.center !== null ? go : null, validate),
       src ? el('img', { src, alt: `Chromatogramme ${x.result.name} à la position ${v.names.c}` }) : el('div', { class: 'unread' }, 'Cette lecture ne permet pas de juger la position.'));
   });
   box.className = `sought-box verdict ${kind}`;
@@ -524,6 +567,7 @@ function renderReads() {
 }
 
 function statusTag(v) {
+  if (v.manual) return tag(v.status, 'warn');
   if (v.status === 'confirmé F/R') return tag('confirmé F/R', 'ok');
   if (v.status === 'une seule lecture') return tag('une seule lecture', 'warn');
   return tag('non retrouvé sur l’autre lecture', 'bad');
@@ -543,7 +587,7 @@ const SORT_VALUE = {
   type: v => TYPE_LABEL[v.type] || v.type,
   genotype: v => v.genotype,
   fraction: meanFraction,
-  status: v => STATUS_ORDER[v.status] ?? 3,
+  status: v => v.manual ? 1 : STATUS_ORDER[v.status] ?? 3,
   gnomad: v => (v.gnomad?.freq ? v.gnomad.freq.af : v.gnomad?.freq === null ? 0 : null),
   reads: v => v.reads.length + v.supportedBy.length,
 };
@@ -1114,7 +1158,7 @@ const selectedForReport = () => state.merged
   .map(v => ({ variant: v, classId: report.choices.get(v.key).classId }));
 
 /** Variants non confirmés sur les deux brins, ni retenus ni écartés : ils empêchent de conclure à l'absence. */
-const isPending = v => v.status !== 'confirmé F/R' && !report.choices.get(v.key)?.checked && !report.choices.get(v.key)?.rejected;
+const isPending = v => !v.manual && v.status !== 'confirmé F/R' && !report.choices.get(v.key)?.checked && !report.choices.get(v.key)?.rejected;
 
 function renderReportTable() {
   const body = $('reportTable').querySelector('tbody');
@@ -1130,7 +1174,7 @@ function renderReportTable() {
     const select = el('select', {}, el('option', { value: '' }, '— à classer —'), CLASSES.map(c => el('option', { value: c.id }, c.long)));
     select.value = choice.classId;
     // Variant non confirmé : l'écarter après relecture (artefact) permet de conclure à l'absence.
-    const reject = v.status === 'confirmé F/R' ? null : el('button', { type: 'button', class: 'ghost reject' });
+    const reject = v.manual || v.status === 'confirmé F/R' ? null : el('button', { type: 'button', class: 'ghost reject' });
     const showReject = () => {
       if (!reject) return;
       reject.hidden = choice.checked;
@@ -1159,9 +1203,13 @@ function renderReportTable() {
   }
 }
 
+/** Un variant validé à l'œil compte comme trouvé tant qu'il reste coché ; décoché, la recherche redevient non concluante. */
+const manualKept = s => Boolean(s?.manual && report.choices.get(s.manual.key)?.checked);
+const soughtForReport = () => (manualKept(state.sought) ? { ...state.sought, outcome: 'trouvé' } : state.sought);
+
 function updateConclusion(force = false) {
   if (report.edited && !force) return;
-  $('repConclusion').value = state.ref && state.results.length ? conclusion(selectedForReport(), state.ref, state.results, state.sought, state.merged.filter(isPending)) : '';
+  $('repConclusion').value = state.ref && state.results.length ? conclusion(selectedForReport(), state.ref, state.results, soughtForReport(), state.merged.filter(isPending)) : '';
   report.edited = false;
 }
 
@@ -1205,7 +1253,7 @@ function variantCenter(result, v, fallback = null) {
  */
 function variantCaptures(v) {
   const sources = [
-    ...v.reads.map(x => ({ result: x.result, center: variantCenter(x.result, v, x.readBase - 1), how: 'appel direct' })),
+    ...v.reads.map(x => ({ result: x.result, center: variantCenter(x.result, v, x.readBase - 1), how: v.manual ? 'signal validé manuellement' : 'appel direct' })),
     ...v.supportedBy.map(x => {
       const result = state.results.find(r => r.name === x.name);
       if (!result) return null;
@@ -1263,10 +1311,11 @@ function soughtSection() {
   const v = s.variant;
   const name = `${v.names.c}${v.protein?.short ? ` ${v.protein.short}` : ''}`;
   const out = [el('h2', {}, 'Variant recherché'),
-    el('p', {}, el('span', { class: 'mono' }, name), v.location ? ` (${v.location})` : '', ' — ', s.found ? `trouvé (${s.found.status})` : s.outcome === 'absent' ? 'non retrouvé' : `recherche non concluante : ${s.reason}`)];
+    el('p', {}, el('span', { class: 'mono' }, name), v.location ? ` (${v.location})` : '', ' — ', manualKept(s) ? `signal compatible, non appelé par ${NAME}, ${s.manual.status}` : s.found ? `trouvé (${s.found.status})` : s.outcome === 'absent' ? 'non retrouvé' : `recherche non concluante : ${s.reason}`)];
   if (s.found) return out; // ses captures figurent avec les variants retenus
   for (const x of s.reads) {
     if (x.center === null) continue;
+    if (manualKept(s) && s.manual.reads.some(y => y.result === x.result)) continue; // capture avec le variant retenu
     out.push(el('figure', {},
       directionBadge(x.result),
       el('img', { src: soughtCapture(v, x), alt: `Chromatogramme ${x.result.name} à la position ${v.names.c}` }),
