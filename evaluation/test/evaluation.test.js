@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { appLogicSource } from '../extract.js';
 import { openFolder, bothJournals } from '../src/save.js';
 import { parseDelimited, readTable } from '../src/table.js';
-import { cleanMutation, cleanGene, casesOf, casesOfTables, place, linkOf, matchFiles, markDevelopment, markDuplicates } from '../src/lot.js';
+import { cleanMutation, cleanGene, casesOf, countMutations, casesOfTables, place, linkOf, matchFiles, markDevelopment, markDuplicates } from '../src/lot.js';
 import { referenceProvider, prepareCase, evaluateLot, compareFiles } from '../src/run.js';
 import { wilson, targetedScore, blindScore, conflicts } from '../src/score.js';
 
@@ -76,6 +76,13 @@ test('cas ayant servi à la mise au point', () => {
   assert.deepEqual(markDevelopment(list, '3, 6-6\nab126-01 99'), ['99']);
   markDuplicates(list);
   assert.deepEqual(list.map(c => /mise au point/.test(c.excluded)), [true, true, false, false, true, true], 'le doublon d’un cas exclu l’est aussi');
+});
+
+test('plusieurs mutations dans une cellule', () => {
+  for (const [raw, n] of [['GEC c.2808_2811delACAA p.(Ala938Profs*21);GEC c.71T>A p.(Leu24*)', 2], ['GEC c.2585A>G p.(Tyr839_Lys862del) r.2515_2586del', 1], ['c.886delT c.886delT', 1],
+    ['GEC C.2487delT P.(Phe829Leufs*17)', 1], ['GEC c.210-2A>C p.?;GEC c.*1516T>C p.?;GEC c.*1565C>A p.?', 3], ['négatif', 0]]) assert.equal(countMutations(raw), n, raw);
+  const [a, b] = casesOf(parseDelimited([HEAD, 'AB123-01;X1;"GEC c.5del;GEC c.9A>G";Detecte', 'AB124-01;X1;c.5del;Detecte'].join('\n')));
+  assert.deepEqual([a.excluded, b.excluded], ['plusieurs mutations dans la cellule', null]);
 });
 
 test('plusieurs tableaux réunis', () => {

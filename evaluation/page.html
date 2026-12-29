@@ -20,6 +20,8 @@
       <p class="status" id="folderStatus" role="status" hidden></p>
       <div class="controls"><label>Tableau des mutations (.xlsx ou .csv), un ou plusieurs fichiers <br><input type="file" id="table" accept=".xlsx,.csv,.tsv,.txt" multiple></label></div>
       <p class="status" id="tableStatus" role="status" hidden></p>
+      <details id="several" open hidden><summary id="severalTitle"></summary>
+        <p class="note">Numéros de ligne à copier, sans numéro de prélèvement.</p><textarea id="severalList" rows="6" readonly aria-label="Lignes à plusieurs mutations"></textarea></details>
       <label>Cas ayant servi à la mise au point de JANUS, à exclure (facultatif)
         <textarea id="development" rows="2" placeholder="Numéros de ligne du tableau ou de prélèvement : 12, 15-18, AB123-01 (T2:12 si plusieurs tableaux)"></textarea></label>
       <details>

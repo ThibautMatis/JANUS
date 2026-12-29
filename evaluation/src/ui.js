@@ -93,7 +93,7 @@ $('table').addEventListener('change', async e => {
   const files = [...e.target.files].sort((a, b) => a.name.localeCompare(b.name, 'fr', { numeric: true }));
   lot.tables = [];
   resetLot();
-  $('tableStatus').hidden = true;
+  $('tableStatus').hidden = $('several').hidden = true;
   if (!files.length) return;
   try {
     const tables = [];
@@ -102,6 +102,12 @@ $('table').addEventListener('change', async e => {
     }
     const cases = casesOfTables(tables), count = n => plural(n, 'ligne lue', 'lignes lues');
     lot.tables = tables;
+    const several = cases.filter(c => c.several);
+    if (several.length) {
+      $('severalTitle').textContent = `${plural(several.length, 'ligne contient', 'lignes contiennent')} plusieurs mutations : écartée(s) du calcul`;
+      $('severalList').value = tables.map(t => [t.name, several.filter(c => c.table.name === t.name).map(c => c.line)]).filter(x => x[1].length).map(([name, lines]) => `${name} : ${lines.join(', ')}`).join('\n');
+      $('several').hidden = false;
+    }
     status('tableStatus', files.length === 1 ? `${count(cases.length)}.`
       : [...tables.map((t, i) => `T${i + 1} : ${t.name}, ${count(cases.filter(c => c.table.rank === i + 1).length)}.`), `Total : ${count(cases.length)}.`].join('\n'));
   } catch (err) { status('tableStatus', `${files.length > 1 ? 'Tableaux refusés' : 'Tableau refusé'} : ${err.message}.`, true); }
@@ -151,7 +157,7 @@ function renderCheck(cases, unused) {
   status('checkStatus', [
     `${plural(ok.length, 'cas prêt', 'cas prêts')} : ${expected('présent')} détecté(s), ${expected('absent')} non détecté(s)${expected('aucun') ? `, ${expected('aucun')} sans variant attendu` : ''}.`,
     bad.length ? `⚠ ${plural(bad.length, 'ligne à corriger', 'lignes à corriger')}, non évaluée(s) en l’état.` : '',
-    out.length ? `${plural(out.length, 'ligne écartée', 'lignes écartées')} du calcul : statut autre que détecté ou non détecté, événement de plusieurs exons, doublon, ou cas de mise au point.` : '',
+    out.length ? `${plural(out.length, 'ligne écartée', 'lignes écartées')} du calcul : statut autre que détecté ou non détecté, événement de plusieurs exons, plusieurs mutations dans la cellule, doublon, ou cas de mise au point.` : '',
     out.some(c => c.development) ? `Dont ${plural(out.filter(c => /mise au point/.test(c.excluded)).length, 'cas ayant servi', 'cas ayant servi')} à la mise au point de JANUS.` : '',
     lot.unknown.length ? `⚠ Cas de mise au point introuvables dans le tableau : ${lot.unknown.join(', ')}.` : '',
     ...new Set(ok.map(c => c.version?.note).filter(Boolean)),

@@ -45,6 +45,11 @@ export function cleanMutation(raw) {
   return out;
 }
 
+/** Descriptions c. différentes citées dans une cellule (« c.71T>A p.(Leu24*);GEC c.99del » → 2). */
+export function countMutations(raw) {
+  return new Set([...String(raw).matchAll(/(?<![A-Za-z])c\.\s*([^\s;,()]+)/gi)].map(m => m[1].replace(/p\.$/i, '').toLowerCase())).size;
+}
+
 /**
  * Cas du tableau : { line, id, gene, transcript, mutation, expected, known, files, error, excluded }.
  * expected : 'présent' (mutation à retrouver), 'absent' (mutation recherchée que le patient ne porte pas),
@@ -68,7 +73,7 @@ export function casesOf(rows) {
     const raw = get('mutation'), status = plain(get('expected')).replace(/[.\s]+$/, ''), none = NONE.test(plain(raw));
     const g = cleanGene(get('gene')), m = none ? cleanMutation('') : cleanMutation(raw);
     const c = { line: h + k + 2, id: get('id'), raw, error: null, excluded: null,
-      gene: g.gene || m.gene, transcript: cleanGene(get('transcript')).transcript || g.transcript || m.transcript,
+      several: !none && countMutations(raw) > 1, gene: g.gene || m.gene, transcript: cleanGene(get('transcript')).transcript || g.transcript || m.transcript,
       mutation: m.text, protein: m.protein,
       known: get('known').split(/[;,|]/).map(x => cleanMutation(x).text).filter(Boolean),
       files: get('files').split(/[;,|]/).map(x => x.trim()).filter(Boolean) };
@@ -78,6 +83,8 @@ export function casesOf(rows) {
     if (r.slice(rows[h].length).some(Boolean)) c.error = 'plus de cellules que de colonnes : séparateur présent dans une cellule, enregistrer le tableau en .xlsx';
     else if (!c.id) c.error = 'identifiant absent';
     else if (!c.expected) c.excluded = !status ? 'statut absent' : UNTESTED.test(status) ? 'non testé' : `statut « ${get('expected')} »`;
+    // Le statut de la ligne peut porter sur l'une ou l'autre : rien ne permet de choisir.
+    else if (c.several) c.excluded = 'plusieurs mutations dans la cellule';
     else if (m.outOfScope) c.excluded = m.outOfScope;
     else if (!raw) c.excluded = 'mutation non renseignée';
     else if (none && PRESENT.test(status)) c.error = 'contradiction : aucune mutation indiquée, mais résultat attendu « détecté »';
